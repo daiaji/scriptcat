@@ -11,9 +11,8 @@ import { resolveAgentEnabled, applyAgentManifest } from "./build-config.js";
 
 // ============================================================================
 
-// 目前 ScriptCat MV3 未正式支持 Firefox，
-// 测试人员可修改 PACK_FIREFOX 为 true 作个人测试用途
-const PACK_FIREFOX = false;
+// ScriptCat MV3 正式支持 Firefox
+const PACK_FIREFOX = true;
 
 // ============================================================================
 
@@ -67,16 +66,40 @@ execSync("pnpm run build", {
 // 处理firefox和chrome的zip压缩包
 
 // 浅拷贝防止后续修改
-const firefoxManifest = applyAgentManifest({ ...manifest, background: { ...manifest.background } }, agentEnabled);
-const chromeManifest = applyAgentManifest({ ...manifest, background: { ...manifest.background } }, agentEnabled);
+const cloneManifest = () =>
+  applyAgentManifest(
+    {
+      ...manifest,
+      background: { ...manifest.background },
+      content_security_policy: { ...manifest.content_security_policy },
+    },
+    agentEnabled
+  );
+const firefoxManifest = cloneManifest();
+const chromeManifest = cloneManifest();
 
 chromeManifest.optional_permissions = chromeManifest.optional_permissions.filter((val) => val !== "userScripts");
 delete chromeManifest.background.scripts;
 
+// In Firefox, userScripts is an optional-only permission. It must appear only in optional_permissions, not both arrays.
+// Firefox does not implement Chrome’s debugger extension API, so remove "debugger" from the Firefox manifest and disable any code using chrome.debugger.
+// Firefox does not use Chrome’s offscreen permission/API. Your Firefox background.scripts runs in a document-based background context with a window, so DOM-related work can generally run there instead.
+firefoxManifest.permissions = firefoxManifest.permissions.filter(
+  (val) => val !== "userScripts" && val !== "debugger" && val !== "offscreen"
+);
+
+// Firefox manifest 始终声明该可选权限，运行时开关启用时再向用户请求授权。
+if (!firefoxManifest.optional_permissions.includes("webRequestBlocking")) {
+  firefoxManifest.optional_permissions.push("webRequestBlocking");
+}
+
 // Firefox MV3 不支持 "background" permission
 firefoxManifest.optional_permissions = firefoxManifest.optional_permissions.filter((val) => val !== "background");
 delete firefoxManifest.background.service_worker;
-delete firefoxManifest.sandbox;
+
+// Firefox does not support "incognito": "split". Use "spanning", or use "not_allowed" when the extension must never access private windows. Private-window access is still controlled by the Firefox user.
+firefoxManifest.incognito = "spanning";
+
 // Firefox 的扩展消息默认即为 structured clone，该键仅 Chromium 148+ 识别
 delete firefoxManifest.message_serialization;
 firefoxManifest.browser_specific_settings = {
@@ -86,7 +109,9 @@ firefoxManifest.browser_specific_settings = {
     }}`,
     // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/userScripts#browser_compatibility
     // Firefox 136 (Released 2025-03-04)
-    strict_min_version: "136.0",
+    // sandbox manifest: https://phabricator.services.mozilla.com/D308216
+    // Firefox 154.0a1 (Nightly Released 2026-07-07)
+    strict_min_version: "154.0a1",
     data_collection_permissions: {
       required: [
         "none", // 没有必须传送至第三方的资料。安装转页没有记录用户何时何地安装了什么。

@@ -19,7 +19,7 @@
   "setup_instructions": "安装说明",
   "doctor_hint": "运行 scriptcat-native-host --doctor 进行诊断。",
   "write_switch": "允许本次会话的写请求",
-  "write_switch_hint": "关闭浏览器后自动关闭。",
+  "write_switch_hint": "离开工具页或刷新后仍保持；关闭浏览器后自动关闭。",
   "write_switch_enabled_hint": "持有写 scope 的已配对客户端现在可以请求安装、启停或删除——每一项仍需你批准。",
   "pair_title": "有 MCP 客户端请求连接",
   "pair_verify_code_label": "请确认此验证码与发起请求的客户端所显示的一致。",

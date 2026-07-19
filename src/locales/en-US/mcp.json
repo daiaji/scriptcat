@@ -19,7 +19,7 @@
   "setup_instructions": "Setup instructions",
   "doctor_hint": "Run scriptcat-native-host --doctor to diagnose.",
   "write_switch": "Allow write requests this session",
-  "write_switch_hint": "Turns off when the browser closes.",
+  "write_switch_hint": "Stays on across page leave/refresh; turns off when the browser closes.",
   "write_switch_enabled_hint": "Paired clients with write scopes can now request installs, toggles, and deletes — each still requires your approval.",
   "pair_title": "An MCP client wants to connect",
   "pair_verify_code_label": "Confirm this matches the code shown by the client that requested it.",

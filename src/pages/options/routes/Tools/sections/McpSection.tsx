@@ -31,14 +31,22 @@ function getMcpClient(): MCPClient {
   return mcpClientInstance;
 }
 
-async function fetchMcpState(): Promise<{ status: McpBridgeStatus; clients: McpClient[]; audit: McpAuditEvent[] }> {
+async function fetchMcpState(): Promise<{
+  status: McpBridgeStatus;
+  clients: McpClient[];
+  audit: McpAuditEvent[];
+  writeSession: boolean;
+}> {
   const mcpClient = getMcpClient();
-  const [status, clients, audit] = await Promise.all([
+  const [status, clients, audit, writeSession] = await Promise.all([
     mcpClient.getBridgeStatus().catch(() => "disabled" as McpBridgeStatus),
     mcpClient.getClients().catch(() => []),
     mcpClient.getAudit().catch(() => []),
+    mcpClient.getWriteSession().catch(() => false),
   ]);
-  return { status, clients: clients ?? [], audit: audit ?? [] };
+  // Newest first: storage returns UUID-key order, not chronological.
+  const sortedAudit = [...(audit ?? [])].sort((a, b) => b.timestamp - a.timestamp);
+  return { status, clients: clients ?? [], audit: sortedAudit, writeSession: !!writeSession };
 }
 
 function StatusPill({ status, t }: { status: McpBridgeStatus; t: (key: string) => string }) {
@@ -64,10 +72,17 @@ export function McpSection({ register }: { register: (id: string) => (el: HTMLEl
   const [showEnableDialog, setShowEnableDialog] = useState(false);
   const [pendingPairingId, setPendingPairingId] = useState<string>();
 
-  const applyMcpState = (data: { status: McpBridgeStatus; clients: McpClient[]; audit: McpAuditEvent[] }) => {
+  const applyMcpState = (data: {
+    status: McpBridgeStatus;
+    clients: McpClient[];
+    audit: McpAuditEvent[];
+    writeSession: boolean;
+  }) => {
     setStatus(data.status);
     setClients(data.clients);
     setAuditEvents(data.audit);
+    // Rehydrate from the service worker — remounting Tools must not look like "writes off".
+    setWriteSessionState(data.writeSession);
   };
 
   const refresh = () => {
@@ -254,17 +269,14 @@ export function McpSection({ register }: { register: (id: string) => (el: HTMLEl
               <p className="text-xs text-muted-foreground">{t("mcp:audit_empty")}</p>
             ) : (
               <ul className="flex flex-col gap-1 max-h-48 overflow-y-auto" data-testid="mcp_audit_list">
-                {auditEvents
-                  .slice()
-                  .reverse()
-                  .map((event) => (
-                    <li key={event.eventId} className="text-xs text-muted-foreground flex gap-2">
-                      <span className="shrink-0">{new Date(event.timestamp).toLocaleTimeString()}</span>
-                      <span className="truncate">{event.clientName}</span>
-                      <span className="truncate">{event.action}</span>
-                      <span className="shrink-0">{event.decision}</span>
-                    </li>
-                  ))}
+                {auditEvents.map((event) => (
+                  <li key={event.eventId} className="text-xs text-muted-foreground flex gap-2">
+                    <span className="shrink-0">{new Date(event.timestamp).toLocaleTimeString()}</span>
+                    <span className="truncate">{event.clientName || "—"}</span>
+                    <span className="truncate">{event.action}</span>
+                    <span className="shrink-0">{event.decision}</span>
+                  </li>
+                ))}
               </ul>
             )}
           </div>

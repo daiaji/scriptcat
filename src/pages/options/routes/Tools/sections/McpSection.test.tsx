@@ -1,21 +1,31 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 
-const { getBridgeStatus, getClients, getAudit, setWriteSession, revokeClient, revokeAllAndStop, clearAudit } =
-  vi.hoisted(() => ({
-    getBridgeStatus: vi.fn(() => Promise.resolve("connected")),
-    getClients: vi.fn(() => Promise.resolve([] as any[])),
-    getAudit: vi.fn(() => Promise.resolve([] as any[])),
-    setWriteSession: vi.fn(() => Promise.resolve()),
-    revokeClient: vi.fn(() => Promise.resolve()),
-    revokeAllAndStop: vi.fn(() => Promise.resolve()),
-    clearAudit: vi.fn(() => Promise.resolve()),
-  }));
+const {
+  getBridgeStatus,
+  getClients,
+  getAudit,
+  getWriteSession,
+  setWriteSession,
+  revokeClient,
+  revokeAllAndStop,
+  clearAudit,
+} = vi.hoisted(() => ({
+  getBridgeStatus: vi.fn(() => Promise.resolve("connected")),
+  getClients: vi.fn(() => Promise.resolve([] as any[])),
+  getAudit: vi.fn(() => Promise.resolve([] as any[])),
+  getWriteSession: vi.fn(() => Promise.resolve(false)),
+  setWriteSession: vi.fn(() => Promise.resolve()),
+  revokeClient: vi.fn(() => Promise.resolve()),
+  revokeAllAndStop: vi.fn(() => Promise.resolve()),
+  clearAudit: vi.fn(() => Promise.resolve()),
+}));
 vi.mock("@App/app/service/service_worker/client", () => ({
   MCPClient: class {
     getBridgeStatus = getBridgeStatus;
     getClients = getClients;
     getAudit = getAudit;
+    getWriteSession = getWriteSession;
     setWriteSession = setWriteSession;
     revokeClient = revokeClient;
     revokeAllAndStop = revokeAllAndStop;
@@ -63,6 +73,8 @@ afterEach(() => {
   getBridgeStatus.mockClear();
   getClients.mockClear();
   getAudit.mockClear();
+  getWriteSession.mockClear();
+  getWriteSession.mockResolvedValue(false);
   setWriteSession.mockClear();
   revokeClient.mockClear();
   revokeAllAndStop.mockClear();
@@ -103,6 +115,14 @@ describe("MCP 桥接分区", () => {
     const writeSwitch = await screen.findByTestId("mcp_write_switch");
     await act(async () => fireEvent.click(writeSwitch));
     expect(setWriteSession).toHaveBeenCalledWith(true);
+  });
+
+  it("进入页面时从 getWriteSession 回读写会话开关状态", async () => {
+    get.mockResolvedValue(true);
+    getWriteSession.mockResolvedValue(true);
+    render(<McpSection register={() => () => {}} />);
+    const writeSwitch = await screen.findByTestId("mcp_write_switch");
+    await waitFor(() => expect(writeSwitch).toHaveAttribute("data-state", "checked"));
   });
 
   it("已启用时展示客户端列表，点击撤销并确认后调用 revokeClient", async () => {

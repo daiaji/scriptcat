@@ -294,7 +294,11 @@ describe("McpController", () => {
 
   it("收到 client.sync 后将主机侧客户端列表镜像写入 McpClientDAO", async () => {
     const saveMock = vi.fn().mockResolvedValue(undefined);
-    const controller = new McpController(systemConfig, { handle: bridgeHandle } as any, mq, { save: saveMock } as any);
+    const getMock = vi.fn().mockResolvedValue(undefined);
+    const controller = new McpController(systemConfig, { handle: bridgeHandle } as any, mq, {
+      save: saveMock,
+      get: getMock,
+    } as any);
     await controller.initialize();
     systemConfig.setMcpEnabled(true);
     await vi.waitFor(() => expect(connectNativeMock).toHaveBeenCalledTimes(1));
@@ -311,6 +315,45 @@ describe("McpController", () => {
     ports[0].__emitMessage({ v: 1, type: "client.sync", requestId: "s1", payload: [client] });
 
     await vi.waitFor(() => expect(saveMock).toHaveBeenCalledWith(client));
+  });
+
+  it("client.sync 合并时保留扩展侧 sourceDisclosureAllowed", async () => {
+    const saveMock = vi.fn().mockResolvedValue(undefined);
+    const getMock = vi.fn().mockResolvedValue({
+      clientId: "c1",
+      displayName: "old",
+      tokenHash: "old-hash",
+      scopes: ["scripts:list"],
+      createdAt: 1,
+      lastUsedAt: 1,
+      revoked: false,
+      sourceDisclosureAllowed: ["script-uuid-1"],
+    });
+    const controller = new McpController(systemConfig, { handle: bridgeHandle } as any, mq, {
+      save: saveMock,
+      get: getMock,
+    } as any);
+    await controller.initialize();
+    systemConfig.setMcpEnabled(true);
+    await vi.waitFor(() => expect(connectNativeMock).toHaveBeenCalledTimes(1));
+
+    const client = {
+      clientId: "c1",
+      displayName: "Claude Desktop",
+      tokenHash: "hash1",
+      scopes: ["scripts:list", "scripts:source:read"],
+      createdAt: 1,
+      lastUsedAt: 2,
+      revoked: false,
+    };
+    ports[0].__emitMessage({ v: 1, type: "client.sync", requestId: "s1", payload: [client] });
+
+    await vi.waitFor(() =>
+      expect(saveMock).toHaveBeenCalledWith({
+        ...client,
+        sourceDisclosureAllowed: ["script-uuid-1"],
+      })
+    );
   });
 
   it("写会话标志存放于 chrome.storage.session，模拟重启后不再存在", async () => {

@@ -34,6 +34,7 @@ describe("McpUIService", () => {
   let controller: {
     getStatus: ReturnType<typeof vi.fn>;
     setWriteSessionActive: ReturnType<typeof vi.fn>;
+    readWriteSessionActive: ReturnType<typeof vi.fn>;
     stop: ReturnType<typeof vi.fn>;
     notifyClientRevoked: ReturnType<typeof vi.fn>;
     getPendingPairing: ReturnType<typeof vi.fn>;
@@ -62,6 +63,7 @@ describe("McpUIService", () => {
     controller = {
       getStatus: vi.fn().mockReturnValue("connected"),
       setWriteSessionActive: vi.fn(),
+      readWriteSessionActive: vi.fn().mockResolvedValue(false),
       stop: vi.fn(),
       notifyClientRevoked: vi.fn(),
       getPendingPairing: vi.fn().mockReturnValue(undefined),
@@ -79,6 +81,12 @@ describe("McpUIService", () => {
   it("setWriteSession 转发给 controller", () => {
     service.setWriteSession(true);
     expect(controller.setWriteSessionActive).toHaveBeenCalledWith(true);
+  });
+
+  it("getWriteSession 从 storage 回读写会话标志", async () => {
+    controller.readWriteSessionActive.mockResolvedValue(true);
+    await expect(service.getWriteSession()).resolves.toBe(true);
+    expect(controller.readWriteSessionActive).toHaveBeenCalled();
   });
 
   it("getClients 返回所有客户端", async () => {
@@ -163,6 +171,7 @@ describe("McpUIService", () => {
       [
         "status",
         "setWriteSession",
+        "getWriteSession",
         "clients",
         "revokeClient",
         "revokeAllAndStop",

@@ -521,6 +521,10 @@ export class MCPClient extends Client {
     return this.do("setWriteSession", active);
   }
 
+  getWriteSession(): Promise<boolean> {
+    return this.doThrow("getWriteSession");
+  }
+
   getClients(): ReturnType<McpUIService["getClients"]> {
     return this.doThrow("clients");
   }

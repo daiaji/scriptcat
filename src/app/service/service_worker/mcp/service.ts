@@ -10,6 +10,8 @@ import type { PendingPairing } from "./controller";
 export interface McpControllerFacade {
   getStatus(): McpBridgeStatus;
   setWriteSessionActive(active: boolean): void;
+  /** Prefer the async rehydrate path for UI — memory alone can be stale after SW restart. */
+  readWriteSessionActive(): Promise<boolean>;
   stop(): void;
   notifyClientRevoked(clientId: string): void;
   getPendingPairing(): PendingPairing | undefined;
@@ -35,6 +37,7 @@ export class McpUIService {
   init(): void {
     this.group.on("status", this.getStatus.bind(this));
     this.group.on("setWriteSession", this.setWriteSession.bind(this));
+    this.group.on("getWriteSession", this.getWriteSession.bind(this));
     this.group.on("clients", this.getClients.bind(this));
     this.group.on("revokeClient", this.revokeClient.bind(this));
     this.group.on("revokeAllAndStop", this.revokeAllAndStop.bind(this));
@@ -60,6 +63,13 @@ export class McpUIService {
 
   setWriteSession(active: boolean): void {
     this.controller.setWriteSessionActive(active);
+  }
+
+  // Mirror of the session-only write flag so the Tools page can rehydrate after leave/refresh
+  // without treating a remount as "user turned writes off". Re-reads chrome.storage.session so a
+  // service-worker restart does not falsely report "off". Still dies with the browser session.
+  getWriteSession(): Promise<boolean> {
+    return this.controller.readWriteSessionActive();
   }
 
   getClients(): Promise<McpClient[]> {

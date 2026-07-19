@@ -75,6 +75,13 @@ async function main(): Promise<void> {
     process.stdout.write(buf);
   });
 
+  // Host is the authority on the client registry; the extension only mirrors it for scope checks
+  // and the settings UI. PROTOCOL.md requires a full `client.sync` after pairing (and, practically,
+  // on every fresh native port so a reloaded temporary extension recovers without re-pairing).
+  const pushClientSync = (): void => {
+    channel.send("client.sync", tokenStore.list());
+  };
+
   const server = new BrokerServer(endpoint, (connectionId, send) => ({
     connectionId,
     endpointName: endpoint.endpointName,
@@ -87,9 +94,14 @@ async function main(): Promise<void> {
     concurrencyLimiter: new ConcurrencyLimiter(limits.concurrentCallsPerClient),
     send,
     dispatchBridgeCall: async (clientId, action, input) => {
-      const request: McpBridgeRequest = { requestId: crypto.randomUUID(), protocolVersion: 1, clientId, action, input };
+      // One requestId for both the native envelope and the McpBridgeRequest payload: the
+      // extension replies with envelope.requestId = payload.requestId, and NativeChannel
+      // correlates on the envelope id. Two different UUIDs → every call times out as
+      // "extension unreachable" even when the extension answered correctly.
+      const requestId = crypto.randomUUID();
+      const request: McpBridgeRequest = { requestId, protocolVersion: 1, clientId, action, input };
       try {
-        const response = (await channel.request("bridge.request", request)) as McpBridgeResponse;
+        const response = (await channel.request("bridge.request", request, requestId)) as McpBridgeResponse;
         return response.ok ? { ok: true, result: response.result } : { ok: false, error: response.error };
       } catch {
         return { ok: false, error: { code: "INTERNAL_ERROR", message: "extension unreachable" } };
@@ -104,11 +116,17 @@ async function main(): Promise<void> {
         void handlePairingDecision(
           { pairingManager, tokenStore, getSession: (id) => server.getSession(id) },
           envelope.payload as PairDecisionPayload
-        );
+        ).then(() => {
+          // Always push after a decision: on approval the new client must appear in the extension
+          // before the shim's first scripts.list; on reject/expired the list is unchanged.
+          pushClientSync();
+        });
         return;
       case "client.revoke": {
         const { clientId } = envelope.payload as { clientId: string };
-        void tokenStore.revoke(clientId);
+        void tokenStore.revoke(clientId).then(() => {
+          pushClientSync();
+        });
         return;
       }
       case "bridge.shutdown":
@@ -125,6 +143,11 @@ async function main(): Promise<void> {
     void shutdown(0);
   });
   process.stdin.resume();
+
+  // First frames on a new native port: version handshake, then the full client mirror so the
+  // extension can authorize already-paired shims without another human pairing round-trip.
+  channel.send("hello", { hostVersion: HOST_VERSION });
+  pushClientSync();
 
   const pingTimer = setInterval(() => channel.send("ping", {}), limits.pingIntervalMs);
 

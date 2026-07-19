@@ -58,7 +58,7 @@ export class McpController {
     private readonly systemConfig: SystemConfig,
     private readonly bridge: Pick<McpBridge, "handle">,
     private readonly mq: IMessageQueue,
-    private readonly clientDAO: Pick<McpClientDAO, "save"> = new McpClientDAO()
+    private readonly clientDAO: Pick<McpClientDAO, "save" | "get"> = new McpClientDAO()
   ) {}
 
   async initialize(): Promise<void> {
@@ -139,8 +139,17 @@ export class McpController {
   }
 
   private async onClientSync(clients: ClientSyncPayload): Promise<void> {
-    // Host is the authority (owns tokenHash); the extension mirror is overwritten verbatim.
-    await Promise.all(clients.map((client) => this.clientDAO.save(client)));
+    // Host is the authority on tokenHash/scopes/revoked; sourceDisclosureAllowed is extension-only
+    // state (never sent by the host) and must survive a reconnect sync.
+    await Promise.all(
+      clients.map(async (client) => {
+        const existing = await this.clientDAO.get(client.clientId);
+        await this.clientDAO.save({
+          ...client,
+          sourceDisclosureAllowed: existing?.sourceDisclosureAllowed,
+        });
+      })
+    );
   }
 
   getPendingPairing(): PendingPairing | undefined {

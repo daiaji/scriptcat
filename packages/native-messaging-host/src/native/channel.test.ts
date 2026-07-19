@@ -24,6 +24,20 @@ describe("NativeChannel - 主机↔浏览器请求关联", () => {
     await expect(promise).resolves.toEqual({ ok: true });
   });
 
+  it("request() 显式 requestId 时 envelope 与 pending 共用同一 id（桥接层与 payload.requestId 对齐）", async () => {
+    const written: Buffer[] = [];
+    const channel = new NativeChannel(MAX, 30_000, (buf) => written.push(buf));
+    const sharedId = "shared-bridge-request-id";
+
+    const promise = channel.request("bridge.request", { requestId: sharedId, action: "scripts.list" }, sharedId);
+    const sentEnvelope = decodeLastWritten(written);
+    expect(sentEnvelope.requestId).toBe(sharedId);
+    // Extension-side contract: reply envelope.requestId === payload.requestId.
+    channel.feed(encodeFrame({ v: 1, type: "bridge.response", requestId: sharedId, payload: { ok: true } }));
+
+    await expect(promise).resolves.toEqual({ ok: true });
+  });
+
   it("不匹配 requestId 的 bridge.response 不会 resolve 无关请求", async () => {
     const written: Buffer[] = [];
     const channel = new NativeChannel(MAX, 200, (buf) => written.push(buf));

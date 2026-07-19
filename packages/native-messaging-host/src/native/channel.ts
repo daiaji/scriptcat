@@ -67,9 +67,13 @@ export class NativeChannel {
     this.write(encodeFrame(envelope));
   }
 
-  /** Sends a request and resolves with the correlated response payload, or rejects on timeout. */
-  request(type: NativeMessageType, payload: unknown): Promise<unknown> {
-    const requestId = crypto.randomUUID();
+  /**
+   * Sends a request and resolves with the correlated response payload, or rejects on timeout.
+   * `requestId` defaults to a fresh UUID; pass one explicitly when the payload also carries the
+   * same id (bridge.request → bridge.response: the extension echoes payload.requestId on the
+   * response envelope, so both layers must share one id or the host never matches the reply).
+   */
+  request(type: NativeMessageType, payload: unknown, requestId: string = crypto.randomUUID()): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);

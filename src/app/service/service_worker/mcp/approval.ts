@@ -22,6 +22,8 @@ import type { OperationStatusResult, PendingOperationRef } from "./types";
 export const APPROVAL_TTL_MS = 5 * 60_000;
 // 内联代码上限：主机→浏览器 native message 单帧硬上限 1 MiB，512 KiB 为信封开销预留余量。
 export const INLINE_CODE_MAX_BYTES = 512 * 1024;
+// Mirrors host LIMITS.pendingApprovalsPerClient — cap stacked prompts per client.
+export const PENDING_APPROVALS_PER_CLIENT = 5;
 
 // 窄接口：McpApprovalService 只需要 ScriptService 的三个变更入口，不依赖整个 ScriptService
 // （AGENTS.md「依赖窄接口」）。批准前，这三个方法均不会被调用——这是本文件最核心的不变量。
@@ -59,6 +61,10 @@ function toStatusResult(op: McpOperation): OperationStatusResult {
  * of silently applying to something other than what the human reviewed (TOCTOU protection).
  */
 export class McpApprovalService {
+  // Serializes one-shot source_disclosure consumption so two concurrent scripts.source.get
+  // cannot both observe status "approved" and both return the source (single-threaded await race).
+  private readonly consumingSourceOps = new Set<string>();
+
   constructor(
     private readonly mutator: McpScriptMutator,
     private readonly scriptDAO: Pick<ScriptDAO, "get">,
@@ -67,6 +73,14 @@ export class McpApprovalService {
     private readonly operationDAO: McpOperationDAO = new McpOperationDAO(),
     private readonly tempStorageDAO: TempStorageDAO = new TempStorageDAO()
   ) {}
+
+  private async assertPendingBudget(clientId: string): Promise<void> {
+    const ops = await this.operationDAO.byClient(clientId);
+    const pending = ops.filter((op) => op.status === "awaiting_user" && Date.now() < op.expiresAt).length;
+    if (pending >= PENDING_APPROVALS_PER_CLIENT) {
+      throw new McpBridgeError("RATE_LIMITED", `at most ${PENDING_APPROVALS_PER_CLIENT} pending approvals per client`);
+    }
+  }
 
   async prepareInstall(params: {
     clientId: string;
@@ -113,6 +127,7 @@ export class McpApprovalService {
     if (duplicate) {
       return toRef(duplicate);
     }
+    await this.assertPendingBudget(params.clientId);
 
     // scripts.install.prepare carries no target uuid, so this always stages a brand-new script —
     // identical to how the browser's own webRequest-triggered install flow works (a fresh uuid
@@ -170,6 +185,7 @@ export class McpApprovalService {
     if (!target) {
       throw new McpBridgeError("NOT_FOUND", "script not found");
     }
+    await this.assertPendingBudget(clientId);
     const existingCode = await this.scriptCodeDAO.get(uuid);
 
     const operationId = uuidv4();
@@ -210,14 +226,25 @@ export class McpApprovalService {
 
     const existingOps = await this.operationDAO.byClient(params.clientId);
     const approvedUnconsumed = existingOps.find(
-      (op) => op.kind === "source_disclosure" && op.targetUuid === params.uuid && op.status === "approved"
+      (op) =>
+        op.kind === "source_disclosure" &&
+        op.targetUuid === params.uuid &&
+        op.status === "approved" &&
+        !this.consumingSourceOps.has(op.operationId)
     );
     if (approvedUnconsumed) {
-      // One-shot consumption: an "approved" source_disclosure op authorizes exactly one read.
-      // Expiring it here (rather than leaving it "approved") means a second read attempt without
-      // a fresh decision falls through to a new prompt below, matching "Allow once" semantics.
-      await this.operationDAO.update(approvedUnconsumed.operationId, { status: "expired" });
-      return "allowed";
+      // One-shot consumption: claim the op in-process first so concurrent scripts.source.get
+      // cannot both observe "approved", then expire it for durable single-use semantics.
+      this.consumingSourceOps.add(approvedUnconsumed.operationId);
+      try {
+        const fresh = await this.operationDAO.get(approvedUnconsumed.operationId);
+        if (fresh?.status === "approved") {
+          await this.operationDAO.update(approvedUnconsumed.operationId, { status: "expired" });
+          return "allowed";
+        }
+      } finally {
+        this.consumingSourceOps.delete(approvedUnconsumed.operationId);
+      }
     }
 
     // Idempotency, mirroring prepareInstall above: don't stack a second prompt for the same
@@ -233,6 +260,7 @@ export class McpApprovalService {
     if (!target) {
       throw new McpBridgeError("NOT_FOUND", "script not found");
     }
+    await this.assertPendingBudget(params.clientId);
 
     const operationId = uuidv4();
     const now = Date.now();

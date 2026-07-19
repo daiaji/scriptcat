@@ -58,7 +58,7 @@ export class McpController {
     private readonly systemConfig: SystemConfig,
     private readonly bridge: Pick<McpBridge, "handle">,
     private readonly mq: IMessageQueue,
-    private readonly clientDAO: Pick<McpClientDAO, "save" | "get"> = new McpClientDAO()
+    private readonly clientDAO: Pick<McpClientDAO, "save" | "get" | "all" | "delete"> = new McpClientDAO()
   ) {}
 
   async initialize(): Promise<void> {
@@ -139,8 +139,9 @@ export class McpController {
   }
 
   private async onClientSync(clients: ClientSyncPayload): Promise<void> {
-    // Host is the authority on tokenHash/scopes/revoked; sourceDisclosureAllowed is extension-only
-    // state (never sent by the host) and must survive a reconnect sync.
+    // Host is the authority on the client registry. Mirror the full list (upsert), preserve
+    // extension-only sourceDisclosureAllowed, and drop local records the host no longer has.
+    const hostIds = new Set(clients.map((c) => c.clientId));
     await Promise.all(
       clients.map(async (client) => {
         const existing = await this.clientDAO.get(client.clientId);
@@ -150,6 +151,11 @@ export class McpController {
         });
       })
     );
+    const local = await this.clientDAO.all();
+    const orphans = local.filter((c) => !hostIds.has(c.clientId)).map((c) => c.clientId);
+    if (orphans.length > 0) {
+      await Promise.all(orphans.map((id) => this.clientDAO.delete(id)));
+    }
   }
 
   getPendingPairing(): PendingPairing | undefined {

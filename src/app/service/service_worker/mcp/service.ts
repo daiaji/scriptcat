@@ -1,5 +1,6 @@
 import type { Group } from "@Packages/message/server";
 import { McpClientDAO, McpAuditDAO, type McpClient, type McpAuditEvent, type McpOperation } from "@App/app/repo/mcp";
+import { uuidv4 } from "@App/pkg/utils/uuid";
 import type { McpApprovalService } from "./approval";
 import type { OperationStatusResult, McpBridgeStatus, McpScope } from "./types";
 import type { PendingPairing } from "./controller";
@@ -31,7 +32,7 @@ export class McpUIService {
     private readonly controller: McpControllerFacade,
     private readonly approval: McpApprovalService,
     private readonly clientDAO: Pick<McpClientDAO, "all" | "get" | "save"> = new McpClientDAO(),
-    private readonly auditDAO: Pick<McpAuditDAO, "all" | "clear"> = new McpAuditDAO()
+    private readonly auditDAO: Pick<McpAuditDAO, "all" | "clear" | "append"> = new McpAuditDAO()
   ) {}
 
   init(): void {
@@ -54,7 +55,18 @@ export class McpUIService {
   }
 
   decidePairing(param: { pairingId: string; approved: boolean; grantedScopes: McpScope[] }): void {
+    const pending = this.controller.getPendingPairing();
     this.controller.decidePairing(param.pairingId, param.approved, param.grantedScopes);
+    void this.auditDAO.append({
+      eventId: uuidv4(),
+      timestamp: Date.now(),
+      clientId: param.pairingId,
+      clientName: pending?.clientName ?? "",
+      action: param.approved ? "pair.approve" : "pair.reject",
+      decision: param.approved ? "approved" : "rejected",
+      result: "success",
+      correlationId: param.pairingId,
+    });
   }
 
   getStatus(): McpBridgeStatus {
@@ -81,12 +93,36 @@ export class McpUIService {
     if (!client) return;
     await this.clientDAO.save({ ...client, revoked: true });
     this.controller.notifyClientRevoked(clientId);
+    await this.auditDAO.append({
+      eventId: uuidv4(),
+      timestamp: Date.now(),
+      clientId,
+      clientName: client.displayName,
+      action: "client.revoke",
+      decision: "allowed",
+      result: "success",
+      correlationId: clientId,
+    });
   }
 
   async revokeAllAndStop(): Promise<void> {
     const clients = await this.clientDAO.all();
-    await Promise.all(clients.filter((c) => !c.revoked).map((c) => this.clientDAO.save({ ...c, revoked: true })));
+    const active = clients.filter((c) => !c.revoked);
+    await Promise.all(active.map((c) => this.clientDAO.save({ ...c, revoked: true })));
+    for (const c of active) {
+      this.controller.notifyClientRevoked(c.clientId);
+    }
     this.controller.stop();
+    await this.auditDAO.append({
+      eventId: uuidv4(),
+      timestamp: Date.now(),
+      clientId: "*",
+      clientName: "",
+      action: "client.revoke_all",
+      decision: "allowed",
+      result: "success",
+      correlationId: uuidv4(),
+    });
   }
 
   getOperation(operationId: string): Promise<(McpOperation & { requestingClientName?: string }) | undefined> {

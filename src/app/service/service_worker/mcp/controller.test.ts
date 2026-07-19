@@ -295,9 +295,13 @@ describe("McpController", () => {
   it("收到 client.sync 后将主机侧客户端列表镜像写入 McpClientDAO", async () => {
     const saveMock = vi.fn().mockResolvedValue(undefined);
     const getMock = vi.fn().mockResolvedValue(undefined);
+    const allMock = vi.fn().mockResolvedValue([]);
+    const deleteMock = vi.fn().mockResolvedValue(undefined);
     const controller = new McpController(systemConfig, { handle: bridgeHandle } as any, mq, {
       save: saveMock,
       get: getMock,
+      all: allMock,
+      delete: deleteMock,
     } as any);
     await controller.initialize();
     systemConfig.setMcpEnabled(true);
@@ -329,9 +333,13 @@ describe("McpController", () => {
       revoked: false,
       sourceDisclosureAllowed: ["script-uuid-1"],
     });
+    const allMock = vi.fn().mockResolvedValue([{ clientId: "c1" }]);
+    const deleteMock = vi.fn().mockResolvedValue(undefined);
     const controller = new McpController(systemConfig, { handle: bridgeHandle } as any, mq, {
       save: saveMock,
       get: getMock,
+      all: allMock,
+      delete: deleteMock,
     } as any);
     await controller.initialize();
     systemConfig.setMcpEnabled(true);
@@ -354,6 +362,60 @@ describe("McpController", () => {
         sourceDisclosureAllowed: ["script-uuid-1"],
       })
     );
+  });
+
+  it("client.sync 删除主机列表中已不存在的本地客户端", async () => {
+    const saveMock = vi.fn().mockResolvedValue(undefined);
+    const getMock = vi.fn().mockResolvedValue(undefined);
+    const allMock = vi.fn().mockResolvedValue([
+      {
+        clientId: "orphan",
+        displayName: "gone",
+        tokenHash: "h",
+        scopes: [],
+        createdAt: 1,
+        lastUsedAt: 1,
+        revoked: false,
+      },
+      {
+        clientId: "c1",
+        displayName: "keep",
+        tokenHash: "h",
+        scopes: ["scripts:list"],
+        createdAt: 1,
+        lastUsedAt: 1,
+        revoked: false,
+      },
+    ]);
+    const deleteMock = vi.fn().mockResolvedValue(undefined);
+    const controller = new McpController(systemConfig, { handle: bridgeHandle } as any, mq, {
+      save: saveMock,
+      get: getMock,
+      all: allMock,
+      delete: deleteMock,
+    } as any);
+    await controller.initialize();
+    systemConfig.setMcpEnabled(true);
+    await vi.waitFor(() => expect(connectNativeMock).toHaveBeenCalledTimes(1));
+
+    ports[0].__emitMessage({
+      v: 1,
+      type: "client.sync",
+      requestId: "s1",
+      payload: [
+        {
+          clientId: "c1",
+          displayName: "keep",
+          tokenHash: "h",
+          scopes: ["scripts:list"],
+          createdAt: 1,
+          lastUsedAt: 1,
+          revoked: false,
+        },
+      ],
+    });
+
+    await vi.waitFor(() => expect(deleteMock).toHaveBeenCalledWith("orphan"));
   });
 
   it("写会话标志存放于 chrome.storage.session，模拟重启后不再存在", async () => {

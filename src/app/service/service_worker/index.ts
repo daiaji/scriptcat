@@ -1,4 +1,4 @@
-import { DocumentationSite, ExtServer, ExtVersion } from "@App/app/const";
+import { DocumentationSite, EnableMCP, ExtServer, ExtVersion } from "@App/app/const";
 import { type Server } from "@Packages/message/server";
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { ScriptService } from "./script";
@@ -15,7 +15,7 @@ import { ScriptDAO } from "@App/app/repo/scripts";
 import { SystemService } from "./system";
 import { type Logger, LoggerDAO } from "@App/app/repo/logger";
 import { initLocales, initLocalesPromise, localePath, t, watchLanguageChange } from "@App/locales/locales";
-import { getCurrentTab } from "@App/pkg/utils/utils";
+import { getCurrentTab, isFirefox } from "@App/pkg/utils/utils";
 import { onTabRemoved, onUrlNavigated, setOnUserActionDomainChanged } from "./url_monitor";
 import { LocalStorageDAO } from "@App/app/repo/localStorage";
 import { FaviconDAO } from "@App/app/repo/favicon";
@@ -27,6 +27,11 @@ import { extensionEnv, getExtensionUserAgentData } from "../extension/extension_
 import { cleanupStaleTempStorageEntries } from "./temp";
 import RuntimeLogger from "@App/app/logger/logger";
 import LoggerCore from "@App/app/logger/core";
+import { McpClientDAO } from "@App/app/repo/mcp";
+import { McpApprovalService } from "@App/app/service/service_worker/mcp/approval";
+import { McpBridge } from "@App/app/service/service_worker/mcp/bridge";
+import { McpController } from "@App/app/service/service_worker/mcp/controller";
+import { McpUIService } from "@App/app/service/service_worker/mcp/service";
 import { hookFirefoxEventPageKeepAliveLoop, hookServiceWorkerKeepAliveLoop } from "../offscreen/keep_alive";
 
 // service worker的管理器
@@ -83,6 +88,7 @@ export default class ServiceWorkerManager {
     const value = new ValueService(this.api.group("value"), this.mq);
     const script = new ScriptService(systemConfig, this.api.group("script"), this.mq, value, resource, scriptDAO);
     script.init();
+
     const runtime = new RuntimeService(
       systemConfig,
       this.api.group("runtime"),
@@ -134,6 +140,22 @@ export default class ServiceWorkerManager {
     const gmApi = runtime.getGMApi();
     if (gmApi) {
       gmApi.setAgentService(agent);
+    }
+
+    // MCP 桥接：双重开关 —— 构建期 EnableMCP + 运行期 mcp_enabled（由 McpController.initialize 内部监听）。
+    // 不建立连接，除非用户已在 Tools 设置里显式开启。
+    // Firefox 也提供 chrome.runtime.connectNative，但其 MV3 事件页生命周期与 Chrome 不同，
+    // 尚未验证/支持该场景，因此显式排除，而不仅依赖 connectNative 是否存在，避免功能在
+    // Firefox 上以未测试的方式静默启用。
+    if (EnableMCP && !isFirefox() && typeof chrome.runtime?.connectNative === "function") {
+      const mcpClientDAO = new McpClientDAO();
+      const mcpApproval = new McpApprovalService(script, scriptDAO, script.scriptCodeDAO, mcpClientDAO);
+      const mcpBridge = new McpBridge(scriptDAO, script.scriptCodeDAO, mcpClientDAO, mcpApproval);
+      const mcpController = new McpController(systemConfig, mcpBridge, this.mq, mcpClientDAO);
+      mcpBridge.setWriteSessionChecker(() => mcpController.isWriteSessionActive());
+      mcpController.initialize();
+      const mcpUIService = new McpUIService(this.api.group("mcp"), mcpController, mcpApproval, mcpClientDAO);
+      mcpUIService.init();
     }
 
     const regularScriptUpdateCheck = async () => {

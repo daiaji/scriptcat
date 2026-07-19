@@ -23,6 +23,8 @@ export interface InstallActionsProps {
   onInstall: (opts?: { closeAfterInstall?: boolean; noMoreUpdates?: boolean }) => void;
   onClose: (opts?: { noMoreUpdates?: boolean }) => void;
   onToggleWatch?: () => void;
+  /** 仅 MCP 客户端请求的安装提供：显式拒绝（区别于「关闭」——关闭窗口本身不算决定，只有点击这个按钮才算拒绝） */
+  onMcpReject?: () => void;
 }
 
 /**
@@ -77,8 +79,9 @@ export function InstallActions({
   onInstall,
   onClose,
   onToggleWatch,
+  onMcpReject,
 }: InstallActionsProps) {
-  const { t } = useTranslation(["install", "common", "editor"]);
+  const { t } = useTranslation(["install", "common", "editor", "mcp"]);
 
   const primaryLabel = inTrash
     ? versionChanged
@@ -119,6 +122,12 @@ export function InstallActions({
           >
             {watching ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
             {watching ? t("editor:stop_watch_file") : t("editor:watch_file")}
+          </Button>
+        )}
+
+        {onMcpReject && (
+          <Button data-testid="mcp-reject" variant="outline" autoFocus onClick={onMcpReject}>
+            {t("mcp:pair_reject")}
           </Button>
         )}
 

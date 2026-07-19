@@ -2,7 +2,8 @@
 # ScriptCat native-messaging-host installer — macOS & Linux. Never mutates anything inside the
 # git checkout; never uses eval on user input; every path is quoted.
 #
-# Usage: install.sh --extension-id <32-char-id> [--extension-id <id> ...] [--browser chrome|edge|chromium|brave]
+# Usage: install.sh --extension-id <id> [--extension-id <id> ...] [--browser chrome|edge|chromium|brave|firefox]
+# Chrome-family IDs: 32 chars a-p. Firefox IDs: gecko.id (e.g. {uuid} or email-style).
 #
 # Contract: copy versioned files -> generate manifest via `host.js --print-manifest` (typed
 # generation, never string replacement) -> atomic write (temp + rename) -> register per browser
@@ -114,16 +115,42 @@ if [[ ${#EXTENSION_IDS[@]} -eq 0 ]]; then
   exit 1
 fi
 
-for id in "${EXTENSION_IDS[@]}"; do
-  if ! [[ "${id}" =~ ^[a-p]{32}$ ]]; then
-    echo "Invalid extension ID: ${id} (must be exactly 32 characters, each a-p)." >&2
-    exit 1
-  fi
-done
+is_chrome_id() { [[ "$1" =~ ^[a-p]{32}$ ]]; }
+# Braced UUID or email-style gecko.id
+is_firefox_id() {
+  [[ "$1" =~ ^\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$ ]] ||
+    [[ "$1" =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$ ]]
+}
 
 if [[ ${#BROWSERS[@]} -eq 0 ]]; then
   BROWSERS=("chrome")
 fi
+
+# Validate IDs against the browsers being registered (Chrome a-p vs Firefox gecko.id).
+for browser in "${BROWSERS[@]}"; do
+  case "${browser}" in
+    chrome|edge|chromium|brave)
+      for id in "${EXTENSION_IDS[@]}"; do
+        if ! is_chrome_id "${id}"; then
+          echo "Invalid Chrome-family extension ID for ${browser}: ${id} (need 32 chars a-p)." >&2
+          exit 1
+        fi
+      done
+      ;;
+    firefox)
+      for id in "${EXTENSION_IDS[@]}"; do
+        if ! is_firefox_id "${id}"; then
+          echo "Invalid Firefox add-on ID: ${id} (need gecko.id: {uuid} or email-style)." >&2
+          exit 1
+        fi
+      done
+      ;;
+    *)
+      echo "Unknown browser: ${browser} (expected chrome, edge, chromium, brave, or firefox)" >&2
+      exit 1
+      ;;
+  esac
+done
 
 VERSION="$(node -p "require('${PACKAGE_ROOT}/package.json').version")"
 INSTALL_DIR="${CONFIG_DIR}/${VERSION}"
@@ -143,28 +170,27 @@ exec "${NODE_PATH}" "${INSTALL_DIR}/host.js" "\$@"
 LAUNCHER_EOF
 chmod 0700 "${LAUNCHER}"
 
-MANIFEST_ARGS=(--print-manifest --host-path "${LAUNCHER}")
-for id in "${EXTENSION_IDS[@]}"; do
-  MANIFEST_ARGS+=(--extension-id "${id}")
-done
-
-MANIFEST_JSON="$("${NODE_PATH}" "${INSTALL_DIR}/host.js" "${MANIFEST_ARGS[@]}")"
-
-# Deliberately not `declare -A` (bash 4+ only): macOS ships bash 3.2 as /bin/bash (and therefore
-# as whatever `#!/usr/bin/env bash` resolves to for most users) for licensing reasons and has not
-# upgraded it in over a decade, so an associative array here would fail this installer on stock
-# macOS — exactly the platform this script targets. A case statement is portable back to bash 3.x.
+# Deliberately not `declare -A` (bash 4+ only): macOS ships bash 3.2 as /bin/bash.
 browser_dir() {
   case "${OS}:$1" in
     macos:chrome) echo "${HOME}/Library/Application Support/Google/Chrome/NativeMessagingHosts" ;;
     macos:edge) echo "${HOME}/Library/Application Support/Microsoft Edge/NativeMessagingHosts" ;;
     macos:chromium) echo "${HOME}/Library/Application Support/Chromium/NativeMessagingHosts" ;;
     macos:brave) echo "${HOME}/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts" ;;
+    macos:firefox) echo "${HOME}/Library/Application Support/Mozilla/NativeMessagingHosts" ;;
     linux:chrome) echo "${HOME}/.config/google-chrome/NativeMessagingHosts" ;;
     linux:edge) echo "${HOME}/.config/microsoft-edge/NativeMessagingHosts" ;;
     linux:chromium) echo "${HOME}/.config/chromium/NativeMessagingHosts" ;;
     linux:brave) echo "${HOME}/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts" ;;
+    linux:firefox) echo "${HOME}/.mozilla/native-messaging-hosts" ;;
     *) echo "" ;;
+  esac
+}
+
+browser_family() {
+  case "$1" in
+    firefox) echo "firefox" ;;
+    *) echo "chrome" ;;
   esac
 }
 
@@ -172,9 +198,16 @@ INSTALLED_MANIFESTS=()
 for browser in "${BROWSERS[@]}"; do
   dir="$(browser_dir "${browser}")"
   if [[ -z "${dir}" ]]; then
-    echo "Unknown browser: ${browser} (expected chrome, edge, chromium, or brave)" >&2
+    echo "Unknown browser: ${browser} (expected chrome, edge, chromium, brave, or firefox)" >&2
     exit 1
   fi
+  family="$(browser_family "${browser}")"
+  MANIFEST_ARGS=(--print-manifest --host-path "${LAUNCHER}" --browser-family "${family}")
+  for id in "${EXTENSION_IDS[@]}"; do
+    MANIFEST_ARGS+=(--extension-id "${id}")
+  done
+  MANIFEST_JSON="$("${NODE_PATH}" "${INSTALL_DIR}/host.js" "${MANIFEST_ARGS[@]}")"
+
   mkdir -p "${dir}"
   chmod 0700 "${dir}"
   manifest_path="${dir}/com.scriptcat.native_host.json"
@@ -192,14 +225,14 @@ for browser in "${BROWSERS[@]}"; do
   echo "Registered for ${browser}: ${manifest_path}"
 done
 
-# The host independently re-verifies the caller origin against its OWN config at startup — this
-# is defense in depth: it never trusts Chrome's manifest allowed_origins alone, so the same
-# extension IDs must also land in the host's own config.json.
+# The host independently re-verifies the caller identity against its OWN config at startup —
+# Chrome: chrome-extension://id/ ; Firefox: gecko addon id string as passed in argv.
 node -e '
 const fs = require("fs");
 const path = require("path");
-const [configDir, idsJson] = process.argv.slice(1);
+const [configDir, idsJson, browsersJson] = process.argv.slice(1);
 const ids = JSON.parse(idsJson);
+const browsers = JSON.parse(browsersJson);
 const configPath = path.join(configDir, "config.json");
 let existing = { allowedOrigins: [] };
 try {
@@ -207,12 +240,21 @@ try {
 } catch (e) {
   if (e.code !== "ENOENT") throw e;
 }
+const entries = [];
+for (const browser of browsers) {
+  const family = browser === "firefox" ? "firefox" : "chrome";
+  for (const id of ids) {
+    entries.push(family === "firefox" ? id : `chrome-extension://${id}/`);
+  }
+}
 const origins = Array.from(new Set([
   ...(existing.allowedOrigins || []),
-  ...ids.map((id) => `chrome-extension://${id}/`),
+  ...entries,
 ]));
 fs.writeFileSync(configPath, JSON.stringify({ ...existing, allowedOrigins: origins }, null, 2) + "\n", { mode: 0o600 });
-' "${CONFIG_DIR}" "$(node -e "console.log(JSON.stringify(process.argv.slice(1)))" "${EXTENSION_IDS[@]}")"
+' "${CONFIG_DIR}" \
+  "$(node -e "console.log(JSON.stringify(process.argv.slice(1)))" "${EXTENSION_IDS[@]}")" \
+  "$(node -e "console.log(JSON.stringify(process.argv.slice(1)))" "${BROWSERS[@]}")"
 
 METADATA_PATH="${CONFIG_DIR}/install-metadata.json"
 # Installing a new version over an existing install-metadata.json records the just-superseded

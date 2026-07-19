@@ -66,7 +66,7 @@ describe.skipIf(process.platform === "win32" || !existsSync(distHostJs))("instal
   it("拒绝无效的扩展 ID，不创建任何文件", () => {
     const result = run(installSh, ["--extension-id", "not-a-valid-id"], home);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Invalid extension ID");
+    expect(result.stderr).toMatch(/Invalid (Chrome-family extension|extension) ID/);
     expect(existsSync(configDir(home))).toBe(false);
   });
 

@@ -42,6 +42,18 @@ describe("verifyCallerOrigin - 主机启动时的调用方来源校验", () => {
     expect(extractCallerOrigin(["--flag", VALID_ORIGIN, "trailing"])).toBe(VALID_ORIGIN);
     expect(extractCallerOrigin(["no", "match", "here"])).toBeUndefined();
   });
+
+  it("Firefox gecko.id（花括号 UUID）在允许列表中时通过", () => {
+    const geckoId = "{44ab8538-2642-46b0-8a57-3942dbc1a33b}";
+    const result = verifyCallerOrigin(["/path/to/manifest.json", geckoId], [geckoId, VALID_ORIGIN]);
+    expect(result).toEqual({ ok: true, origin: geckoId });
+  });
+
+  it("Firefox email-style addon id 可被识别", () => {
+    const id = "ping_pong@example.org";
+    expect(extractCallerOrigin(["/manifest.json", id])).toBe(id);
+    expect(verifyCallerOrigin(["/manifest.json", id], [id])).toEqual({ ok: true, origin: id });
+  });
 });
 
 describe("truncateForLog", () => {

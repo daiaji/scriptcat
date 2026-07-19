@@ -1,13 +1,18 @@
 // Typed native-messaging host manifest generation: the manifest is built as a typed object and
-// serialized, never assembled via string templating/replacement, so it can't accidentally
-// produce malformed JSON or drift from what NativeMessagingManifest declares. Chrome requires an
-// exact path and an exact allowed_origins list — no wildcards.
+// serialized, never assembled via string templating/replacement. Chrome requires allowed_origins
+// (chrome-extension:// URLs); Firefox requires allowed_extensions (add-on IDs).
 
-const EXTENSION_ID_RE = /^[a-p]{32}$/;
+const CHROME_EXTENSION_ID_RE = /^[a-p]{32}$/;
+// Matches Firefox gecko.id values we accept in the installer (braced UUID or email-style).
+const FIREFOX_ADDON_ID_RE =
+  /^(?:\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}|[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)$/;
 
 export type ManifestGenResult = { ok: true; manifest: NativeMessagingManifest } | { ok: false; reason: string };
 
-export interface NativeMessagingManifest {
+export type ManifestBrowserFamily = "chrome" | "firefox";
+
+/** Chrome native messaging host manifest shape. */
+export interface ChromeNativeMessagingManifest {
   name: "com.scriptcat.native_host";
   description: string;
   path: string;
@@ -15,29 +20,70 @@ export interface NativeMessagingManifest {
   allowed_origins: string[];
 }
 
+/** Firefox native messaging host manifest shape (MDN: allowed_extensions, not allowed_origins). */
+export interface FirefoxNativeMessagingManifest {
+  name: "com.scriptcat.native_host";
+  description: string;
+  path: string;
+  type: "stdio";
+  allowed_extensions: string[];
+}
+
+export type NativeMessagingManifest = ChromeNativeMessagingManifest | FirefoxNativeMessagingManifest;
+
+export function isValidChromeExtensionId(id: string): boolean {
+  return CHROME_EXTENSION_ID_RE.test(id);
+}
+
+export function isValidFirefoxAddonId(id: string): boolean {
+  return FIREFOX_ADDON_ID_RE.test(id);
+}
+
+/** @deprecated Use isValidChromeExtensionId — kept for existing call sites. */
 export function isValidExtensionId(id: string): boolean {
-  return EXTENSION_ID_RE.test(id);
+  return isValidChromeExtensionId(id);
 }
 
 /**
- * Builds the manifest object Chrome expects at the registered path. Validates every extension ID
- * strictly (`^[a-p]{32}$`) — a plausible-looking but invalid ID like `fomrtutthjerocmw` (it
- * contains characters outside a-p) must be rejected rather than silently written into the
- * manifest. Rejects an empty ID list too: a manifest with no allowed_origins would still be
- * syntactically valid but functionally lock out every extension, which is never the intent of
- * running the installer.
+ * Builds the manifest object for the target browser family.
+ * - chrome: extensionIds must be 32-char a-p Chrome IDs → allowed_origins
+ * - firefox: extensionIds must be gecko addon IDs → allowed_extensions
  */
-export function generateManifest(params: { extensionIds: string[]; hostExecutablePath: string }): ManifestGenResult {
+export function generateManifest(params: {
+  extensionIds: string[];
+  hostExecutablePath: string;
+  browserFamily?: ManifestBrowserFamily;
+}): ManifestGenResult {
+  const family = params.browserFamily ?? "chrome";
   if (params.extensionIds.length === 0) {
     return { ok: false, reason: "NO_EXTENSION_IDS" };
   }
-  for (const id of params.extensionIds) {
-    if (!isValidExtensionId(id)) {
-      return { ok: false, reason: `INVALID_EXTENSION_ID:${id}` };
-    }
-  }
   if (params.hostExecutablePath.length === 0) {
     return { ok: false, reason: "EMPTY_HOST_PATH" };
+  }
+
+  if (family === "firefox") {
+    for (const id of params.extensionIds) {
+      if (!isValidFirefoxAddonId(id)) {
+        return { ok: false, reason: `INVALID_FIREFOX_ADDON_ID:${id}` };
+      }
+    }
+    return {
+      ok: true,
+      manifest: {
+        name: "com.scriptcat.native_host",
+        description: "ScriptCat Native Messaging Host + MCP Bridge",
+        path: params.hostExecutablePath,
+        type: "stdio",
+        allowed_extensions: [...params.extensionIds],
+      },
+    };
+  }
+
+  for (const id of params.extensionIds) {
+    if (!isValidChromeExtensionId(id)) {
+      return { ok: false, reason: `INVALID_EXTENSION_ID:${id}` };
+    }
   }
 
   return {
@@ -53,14 +99,16 @@ export function generateManifest(params: { extensionIds: string[]; hostExecutabl
 }
 
 /**
- * Serializes to the exact bytes written to disk: UTF-8 without a byte-order mark. A BOM in the
- * manifest breaks strict JSON parsers that Chrome's manifest loader (and some downstream tooling)
- * may use — this function is the single place that formatting decision is made, so nothing
- * downstream can accidentally reintroduce it.
+ * Serializes to the exact bytes written to disk: UTF-8 without a byte-order mark.
  */
 export function serializeManifest(manifest: NativeMessagingManifest): string {
-  // JSON.stringify never emits a BOM; Node's fs.writeFile with the default "utf8" encoding
-  // likewise never prepends one — the risk in other toolchains is usually an editor or a
-  // Windows-specific write path adding one, which callers must avoid when writing this string.
   return JSON.stringify(manifest, null, 2) + "\n";
+}
+
+/** Host-side allow-list entries stored in config.json (exact argv match). */
+export function hostAllowedOriginForId(id: string, family: ManifestBrowserFamily): string {
+  if (family === "firefox") {
+    return id;
+  }
+  return `chrome-extension://${id}/`;
 }

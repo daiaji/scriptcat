@@ -89,7 +89,39 @@ describe("generateManifest - 类型化 manifest 生成", () => {
     const result = generateManifest({ extensionIds: [VALID_ID], hostExecutablePath: "/bin/host" });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.manifest.allowed_origins.every((o) => !o.includes("*"))).toBe(true);
+    if ("allowed_origins" in result.manifest) {
+      expect(result.manifest.allowed_origins.every((o) => !o.includes("*"))).toBe(true);
+    }
+  });
+
+  it("browserFamily=firefox 时生成 allowed_extensions 而非 allowed_origins", () => {
+    const geckoId = "{44ab8538-2642-46b0-8a57-3942dbc1a33b}";
+    const result = generateManifest({
+      extensionIds: [geckoId],
+      hostExecutablePath: "/bin/host",
+      browserFamily: "firefox",
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest).toEqual({
+      name: "com.scriptcat.native_host",
+      description: "ScriptCat Native Messaging Host + MCP Bridge",
+      path: "/bin/host",
+      type: "stdio",
+      allowed_extensions: [geckoId],
+    });
+    expect("allowed_origins" in result.manifest).toBe(false);
+  });
+
+  it("browserFamily=firefox 时拒绝 Chrome 风格 a-p ID", () => {
+    const result = generateManifest({
+      extensionIds: [VALID_ID],
+      hostExecutablePath: "/bin/host",
+      browserFamily: "firefox",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain("INVALID_FIREFOX_ADDON_ID");
   });
 });
 

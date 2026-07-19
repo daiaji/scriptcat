@@ -170,24 +170,31 @@ async function runDoctor(): Promise<void> {
 }
 
 /**
- * `--print-manifest --extension-id <id> [--extension-id <id> ...] --host-path <path>` — prints
- * the generated manifest JSON to stdout for the installer scripts to write atomically to each
- * browser's native-messaging-hosts directory. Exits non-zero without printing anything on
- * invalid input, so an installer script can safely `set -e` on this call.
+ * `--print-manifest --extension-id <id> [...] --host-path <path> [--browser-family chrome|firefox]`
+ * prints the generated manifest JSON to stdout for the installer scripts to write atomically.
+ * Exits non-zero without printing anything on invalid input (`set -e` safe).
  */
 function printManifest(): void {
   const extensionIds: string[] = [];
   let hostPath = "";
+  let browserFamily: "chrome" | "firefox" = "chrome";
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--extension-id" && args[i + 1]) {
       extensionIds.push(args[++i]);
     } else if (args[i] === "--host-path" && args[i + 1]) {
       hostPath = args[++i];
+    } else if (args[i] === "--browser-family" && args[i + 1]) {
+      const family = args[++i];
+      if (family !== "chrome" && family !== "firefox") {
+        process.stderr.write(`manifest generation failed: INVALID_BROWSER_FAMILY:${family}\n`);
+        process.exit(1);
+      }
+      browserFamily = family;
     }
   }
 
-  const result = generateManifest({ extensionIds, hostExecutablePath: hostPath });
+  const result = generateManifest({ extensionIds, hostExecutablePath: hostPath, browserFamily });
   if (!result.ok) {
     process.stderr.write(`manifest generation failed: ${result.reason}\n`);
     process.exit(1);

@@ -4,7 +4,7 @@ import { ZipExecutionPlugin } from "./rspack-plugins/ZipExecutionPlugin";
 import { readFileSync } from "fs";
 import { v4 as uuidv4 } from "uuid";
 import { toChromeVersion } from "./scripts/version.js";
-import { applyAgentManifest } from "./scripts/build-config.js";
+import { applyAgentManifest, applyMcpManifest } from "./scripts/build-config.js";
 
 const pkg = JSON.parse(readFileSync("./package.json", "utf-8"));
 
@@ -164,6 +164,8 @@ export default {
           // 将manifest.json内版本号替换为package.json中版本号
           transform(content: Buffer) {
             let manifest = applyAgentManifest(JSON.parse(content.toString()) as chrome.runtime.ManifestV3, enableAgent);
+            // Strip nativeMessaging when MCP is off (same rule as pack.js store profiles).
+            manifest = applyMcpManifest(manifest, enableMCP);
             manifest.version = toChromeVersion(version);
             if (isDev || isBeta) {
               manifest.name = "__MSG_scriptcat_beta__";
@@ -174,6 +176,24 @@ export default {
               }
               manifest.content_security_policy.extension_pages =
                 "script-src 'self' http://localhost:8097; object-src 'self'";
+            }
+            // Firefox native messaging requires an explicit gecko.id (MDN). Inject the same
+            // beta/stable IDs pack.js uses so temporary about:debugging loads can register
+            // the native host against a stable allowed_extensions entry.
+            if (enableMCP) {
+              const geckoId = isBeta
+                ? "{44ab8538-2642-46b0-8a57-3942dbc1a33b}"
+                : "{8e515334-52b5-4cc5-b4e8-675d50af677d}";
+              (
+                manifest as chrome.runtime.ManifestV3 & {
+                  browser_specific_settings?: { gecko: { id: string; strict_min_version: string } };
+                }
+              ).browser_specific_settings = {
+                gecko: {
+                  id: geckoId,
+                  strict_min_version: "136.0",
+                },
+              };
             }
             return JSON.stringify(manifest);
           },

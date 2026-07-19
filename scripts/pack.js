@@ -89,7 +89,7 @@ execSync("pnpm run build", {
 // 处理firefox和chrome的zip压缩包
 
 // 浅拷贝防止后续修改（含 content_security_policy，Firefox sandbox CSP 与 Chrome 分流）。
-// Firefox MCP still forced off here; local experiment enables it after this merge.
+// Local/experiment: MCP on Firefox when SC_ENABLE_MCP / developer pack profile is on.
 const cloneManifest = () =>
   applyAgentManifest(
     {
@@ -99,7 +99,7 @@ const cloneManifest = () =>
     },
     agentEnabled
   );
-let firefoxManifest = applyMcpManifest(cloneManifest(), false);
+let firefoxManifest = applyMcpManifest(cloneManifest(), mcpEnabled);
 let chromeManifest = applyMcpManifest(cloneManifest(), mcpEnabled);
 
 chromeManifest.optional_permissions = chromeManifest.optional_permissions.filter((val) => val !== "userScripts");

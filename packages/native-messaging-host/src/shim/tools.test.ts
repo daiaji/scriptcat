@@ -62,9 +62,16 @@ describe("visibleTools - 按 scope 过滤工具目录", () => {
     expect(tools).not.toContain("request_script_toggle");
   });
 
-  it("空 scopes 时仍可见 server_info 与 operations 管理工具（认证即可见，非 scope 门控）", () => {
+  it("空 scopes 时仅可见 server_info；operations.* 需要写 scope", () => {
     const tools = visibleTools([]);
     expect(tools).toContain("server_info");
+    expect(tools).not.toContain("get_operation_status");
+    expect(tools).not.toContain("list_pending_operations");
+    expect(tools).not.toContain("cancel_operation");
+  });
+
+  it("持有写 scope 时可见 operations.* 管理工具", () => {
+    const tools = visibleTools(["scripts:install:request"]);
     expect(tools).toContain("get_operation_status");
     expect(tools).toContain("list_pending_operations");
     expect(tools).toContain("cancel_operation");

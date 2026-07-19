@@ -119,6 +119,8 @@ describe.skipIf(process.platform === "win32")("SocketClient - shim 端与真实 
   });
 
   it("多次连续 call() 各自正确关联对应的 result（不串号）", async () => {
+    // Both actions need to be in the client's scopes (host now enforces scope on every call).
+    STORED_CLIENT.scopes = ["scripts:list", "scripts:metadata:read"];
     dispatchBridgeCall = async (_clientId, action) => ({ ok: true, result: { echo: action } });
     const client = new SocketClient();
     await client.connect(ipcEndpoint.endpointName);
@@ -131,5 +133,6 @@ describe.skipIf(process.platform === "win32")("SocketClient - shim 端与真实 
     expect(r1).toMatchObject({ id: "req-a", result: { echo: "scripts.list" } });
     expect(r2).toMatchObject({ id: "req-b", result: { echo: "scripts.metadata.get" } });
     client.disconnect();
+    STORED_CLIENT.scopes = ["scripts:list"];
   });
 });

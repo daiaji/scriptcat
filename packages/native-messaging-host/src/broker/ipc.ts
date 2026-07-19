@@ -39,6 +39,18 @@ export async function createIpcEndpoint(runtimeDir: string): Promise<IpcEndpoint
     };
   }
 
+  // Drop stale sockets left by a previous host process that exited without cleanup, so the run
+  // dir does not accumulate dead `scriptcat-mcp-*.sock` files that confuse operators.
+  try {
+    for (const name of await fs.readdir(runtimeDir)) {
+      if (name.startsWith("scriptcat-mcp-") && name.endsWith(".sock")) {
+        await fs.unlink(path.join(runtimeDir, name)).catch(() => {});
+      }
+    }
+  } catch {
+    // runtimeDir may be empty/missing; caller is responsible for creating it.
+  }
+
   const socketPath = path.join(runtimeDir, `scriptcat-mcp-${randomSuffix(4)}.sock`);
   const server = net.createServer();
   await listen(server, socketPath);

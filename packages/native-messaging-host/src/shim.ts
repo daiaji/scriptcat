@@ -16,6 +16,13 @@ import type { McpScope } from "./shared/protocol.js";
 
 const SHIM_VERSION = "0.1.0";
 const PAIR_TIMEOUT_MS = 2 * 60_000;
+// Host restarts rewrite config.json with a new socket path; poll until it appears or give up.
+const RECONNECT_ATTEMPTS = 15;
+const RECONNECT_BASE_MS = 400;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function discoverEndpointName(): string {
   const configPath = hostConfigPath(resolveConfigDir());
@@ -25,6 +32,31 @@ function discoverEndpointName(): string {
     throw new Error("host config has no published endpoint — is the native host running?");
   }
   return parsed.endpointName;
+}
+
+async function connectAndAuthenticate(
+  client: SocketClient,
+  credentials: { clientId: string; tokenHash: string }
+): Promise<{ scopes: McpScope[] }> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < RECONNECT_ATTEMPTS; attempt++) {
+    try {
+      const endpointName = discoverEndpointName();
+      await client.connect(endpointName);
+      const authResult = await client.authenticate(credentials.clientId, credentials.tokenHash, endpointName);
+      if (!authResult.ok) {
+        client.disconnect();
+        throw new Error(`ScriptCat bridge rejected this client (${authResult.code}). Try re-pairing.`);
+      }
+      return { scopes: authResult.scopes };
+    } catch (e) {
+      lastError = e;
+      client.disconnect();
+      if (attempt + 1 >= RECONNECT_ATTEMPTS) break;
+      await sleep(RECONNECT_BASE_MS * Math.min(attempt + 1, 8));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 async function runPairing(clientName: string, requestedScopes: McpScope[]): Promise<void> {
@@ -81,22 +113,37 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const endpointName = discoverEndpointName();
   const client = new SocketClient();
-  await client.connect(endpointName);
-  const authResult = await client.authenticate(credentials.clientId, credentials.tokenHash, endpointName);
-  if (!authResult.ok) {
-    process.stderr.write(`ScriptCat bridge rejected this client (${authResult.code}). Try re-pairing.\n`);
-    process.exit(1);
-  }
+  const { scopes: initialScopes } = await connectAndAuthenticate(client, credentials);
 
-  let scopes = authResult.scopes;
+  let scopes = initialScopes;
+  let reconnecting = false;
+
+  const tryReconnect = async (): Promise<void> => {
+    if (reconnecting) return;
+    reconnecting = true;
+    try {
+      process.stderr.write("ScriptCat bridge disconnected; reconnecting…\n");
+      client.disconnect();
+      const result = await connectAndAuthenticate(client, credentials);
+      scopes = result.scopes;
+      process.stderr.write("ScriptCat bridge reconnected.\n");
+    } catch (e) {
+      process.stderr.write(`ScriptCat bridge reconnect failed: ${String(e)}\n`);
+    } finally {
+      reconnecting = false;
+    }
+  };
+
   client.onEvent((event) => {
     if (event.type === "event" && event.event === "scopes.changed") {
       scopes = (event.data as { scopes: McpScope[] }).scopes;
       // A full tools/list_changed re-registration would require rebuilding and re-connecting
       // the McpServer; deferred to the UI/pairing-dialog commit alongside live scope editing.
     }
+  });
+  client.onClose(() => {
+    void tryReconnect();
   });
 
   const server = buildMcpServer({ socketClient: client, serverVersion: SHIM_VERSION, getScopes: () => scopes });

@@ -33,7 +33,9 @@ export type ConnectResult =
 export class SocketClient {
   private socket: net.Socket | undefined;
   private buffer = "";
+  private intentionalClose = false;
   private readonly listeners: Array<(event: SocketClientEvent) => void> = [];
+  private readonly closeListeners: Array<() => void> = [];
   private readonly pendingCalls = new Map<
     string,
     { resolve: (v: SocketClientEvent) => void; reject: (e: Error) => void }
@@ -41,11 +43,23 @@ export class SocketClient {
 
   connect(endpointName: string): Promise<net.Socket> {
     return new Promise((resolve, reject) => {
+      this.intentionalClose = false;
       const socket = net.createConnection(endpointName);
       socket.once("connect", () => {
         socket.removeListener("error", reject);
         this.socket = socket;
         socket.on("data", (chunk) => this.onData(chunk));
+        socket.on("close", () => {
+          this.socket = undefined;
+          // Fail in-flight calls so callers don't hang for the full SOCKET_CALL_TIMEOUT.
+          for (const [id, pending] of this.pendingCalls) {
+            this.pendingCalls.delete(id);
+            pending.reject(new Error("SOCKET_CLOSED"));
+          }
+          if (!this.intentionalClose) {
+            for (const listener of this.closeListeners) listener();
+          }
+        });
         resolve(socket);
       });
       socket.once("error", reject);
@@ -53,7 +67,8 @@ export class SocketClient {
   }
 
   disconnect(): void {
-    this.socket?.end();
+    this.intentionalClose = true;
+    this.socket?.destroy();
     this.socket = undefined;
   }
 
@@ -62,6 +77,15 @@ export class SocketClient {
     return () => {
       const index = this.listeners.indexOf(listener);
       if (index >= 0) this.listeners.splice(index, 1);
+    };
+  }
+
+  /** Fires when the broker socket closes unexpectedly (not after an intentional disconnect()). */
+  onClose(listener: () => void): () => void {
+    this.closeListeners.push(listener);
+    return () => {
+      const index = this.closeListeners.indexOf(listener);
+      if (index >= 0) this.closeListeners.splice(index, 1);
     };
   }
 

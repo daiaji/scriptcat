@@ -15,7 +15,7 @@ export type SessionDepsFactory = (connectionId: string, send: (message: HostToSh
  * protocol rather than the native-messaging side.
  */
 export class BrokerServer {
-  private sessions = new Map<string, SessionHandler>();
+  private connections = new Map<string, { session: SessionHandler; socket: net.Socket }>();
 
   constructor(
     private readonly endpoint: IpcEndpoint,
@@ -28,10 +28,12 @@ export class BrokerServer {
   private handleConnection(socket: net.Socket): void {
     const connectionId = crypto.randomUUID();
     const send = (message: HostToShimMessage): void => {
-      socket.write(JSON.stringify(message) + "\n");
+      if (!socket.destroyed) {
+        socket.write(JSON.stringify(message) + "\n");
+      }
     };
     const session = new SessionHandler(this.sessionDepsFactory(connectionId, send));
-    this.sessions.set(connectionId, session);
+    this.connections.set(connectionId, { session, socket });
 
     let buffer = "";
     socket.on("data", (chunk: Buffer) => {
@@ -51,7 +53,7 @@ export class BrokerServer {
 
     const cleanup = (): void => {
       session.close();
-      this.sessions.delete(connectionId);
+      this.connections.delete(connectionId);
     };
     socket.on("close", cleanup);
     socket.on("error", cleanup);
@@ -70,12 +72,28 @@ export class BrokerServer {
   }
 
   getSession(connectionId: string): SessionHandler | undefined {
-    return this.sessions.get(connectionId);
+    return this.connections.get(connectionId)?.session;
+  }
+
+  /**
+   * Drops every live socket whose session authenticated as `clientId`. Used on client.revoke so
+   * a revoked token cannot keep calling until the TCP connection happens to close.
+   */
+  closeSessionsForClient(clientId: string): void {
+    for (const [connectionId, { session, socket }] of this.connections) {
+      if (session.getClientId() !== clientId) continue;
+      session.close();
+      socket.destroy();
+      this.connections.delete(connectionId);
+    }
   }
 
   async close(): Promise<void> {
-    for (const session of this.sessions.values()) session.close();
-    this.sessions.clear();
+    for (const { session, socket } of this.connections.values()) {
+      session.close();
+      socket.destroy();
+    }
+    this.connections.clear();
     await this.endpoint.close();
   }
 }

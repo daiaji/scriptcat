@@ -148,6 +148,26 @@ describe("SessionHandler - call 分发（稳态阶段）", () => {
     expect(sent).toEqual([{ t: "result", id: "req-1", ok: true, result: { scripts: [] } }]);
   });
 
+  it("缺少所需 scope 时返回 INSUFFICIENT_SCOPE，不转发", async () => {
+    const { session, sent, dispatchBridgeCall } = makeSession();
+    await authenticate(session, sent);
+    sent.length = 0;
+    await session.onMessage({ t: "call", id: "req-1", action: "scripts.source.get", input: { uuid: "x" } });
+    expect(dispatchBridgeCall).not.toHaveBeenCalled();
+    const result = sent.find((m) => m.t === "result" && "id" in m && m.id === "req-1");
+    expect(result && "ok" in result && !result.ok && result.error.code).toBe("INSUFFICIENT_SCOPE");
+  });
+
+  it("未知 action 返回 INVALID_REQUEST，不转发", async () => {
+    const { session, sent, dispatchBridgeCall } = makeSession();
+    await authenticate(session, sent);
+    sent.length = 0;
+    await session.onMessage({ t: "call", id: "req-1", action: "scripts.evil" as any, input: {} });
+    expect(dispatchBridgeCall).not.toHaveBeenCalled();
+    const result = sent.find((m) => m.t === "result" && "id" in m && m.id === "req-1");
+    expect(result && "ok" in result && !result.ok && result.error.code).toBe("INVALID_REQUEST");
+  });
+
   it("超过读调用速率限制时返回 RATE_LIMITED，不转发", async () => {
     const { session, sent, dispatchBridgeCall, deps } = makeSession({
       readLimiter: new WindowedRateLimiter(1, 60_000),

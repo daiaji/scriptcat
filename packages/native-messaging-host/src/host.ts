@@ -125,6 +125,8 @@ async function main(): Promise<void> {
       case "client.revoke": {
         const { clientId } = envelope.payload as { clientId: string };
         void tokenStore.revoke(clientId).then(() => {
+          // Drop live sockets immediately — revoked tokens must not keep calling until disconnect.
+          server.closeSessionsForClient(clientId);
           pushClientSync();
         });
         return;

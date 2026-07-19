@@ -34,7 +34,8 @@ describe("handlePairingDecision - 应用配对决定并签发 token", () => {
     await handlePairingDecision(deps, {
       pairingId: requestResult.pairing.pairingId,
       approved: true,
-      grantedScopes: ["scripts:list"],
+      // scopes outside the request (or catalog) must be stripped before persistence
+      grantedScopes: ["scripts:list", "scripts:delete:request", "not-a-scope" as any],
     });
 
     expect(deps.addClient).toHaveBeenCalledTimes(1);

@@ -31,7 +31,7 @@ describe("buildMcpServer - 按 scope 构造 McpServer", () => {
     ).not.toThrow();
   });
 
-  it("空 scopes 时仍能构造（只注册 server_info 与 operations.* 工具）", () => {
+  it("空 scopes 时仍能构造（仅注册 server_info）", () => {
     expect(() => buildMcpServer({ socketClient, serverVersion: "0.1.0", getScopes: () => [] })).not.toThrow();
   });
 

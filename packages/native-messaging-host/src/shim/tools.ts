@@ -59,9 +59,9 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Returns a script's full source code. Source may contain secrets or proprietary logic; first use per client " +
     "may require a one-time disclosure approval in ScriptCat.",
   request_script_install:
-    "Requests installation or update of a userscript from a URL or raw code. A ScriptCat window asks the user to " +
-    "review and approve; poll get_operation_status with the returned operationId. The script is installed " +
-    "disabled unless the user chooses otherwise.",
+    "Requests installation of a new userscript from a URL or raw code (does not update an existing script by " +
+    "name/namespace). A ScriptCat window asks the user to review and approve; poll get_operation_status with " +
+    "the returned operationId. The script is installed disabled unless the user chooses otherwise.",
   request_script_toggle:
     "Requests enabling or disabling an existing script. Requires user approval in ScriptCat before it takes effect.",
   request_script_delete:
@@ -80,16 +80,27 @@ export interface ToolCallOutcome {
   payload: unknown;
 }
 
+const WRITE_SCOPE_SUFFIX = ":request";
+
+function hasAnyWriteScope(scopes: readonly McpScope[]): boolean {
+  return scopes.some((scope) => scope.endsWith(WRITE_SCOPE_SUFFIX));
+}
+
 /**
  * Filters the full tool catalog down to what a client's granted scopes make visible in
- * `tools/list` — a client never even sees a tool it isn't authorized to call. `server_info` and
- * the operations.* plumbing tools are visible to any authenticated client; everything else needs
- * its exact required scope.
+ * `tools/list` — a client never even sees a tool it isn't authorized to call.
+ * - `server_info` is always visible once authenticated.
+ * - `operations.*` require at least one write scope (matches host `visibleActions` / session gate).
+ * - Everything else needs its exact required scope.
  */
 export function visibleTools(scopes: readonly McpScope[]): ToolName[] {
   return (Object.keys(TOOL_INPUT_SCHEMAS) as ToolName[]).filter((tool) => {
+    if (tool === "server_info") return true;
+    if (tool === "get_operation_status" || tool === "list_pending_operations" || tool === "cancel_operation") {
+      return hasAnyWriteScope(scopes);
+    }
     const required = TOOL_REQUIRED_SCOPE[tool];
-    if (!required) return true; // server_info, operations.* — ownership-gated server-side, not scope-gated here
+    if (!required) return false;
     return scopes.includes(required);
   });
 }

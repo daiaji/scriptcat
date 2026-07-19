@@ -2,7 +2,14 @@ import { generateNonce, verifyMac } from "../auth/challenge.js";
 import type { TokenStore } from "../auth/token-store.js";
 import type { PairingManager } from "../auth/pairing.js";
 import type { AuthFailureLockout, ConcurrencyLimiter, WindowedRateLimiter } from "./rate-limit.js";
-import { WRITE_ACTIONS, type BridgeAction, type McpScope } from "../shared/protocol.js";
+import { hasAnyWriteScope } from "../auth/scopes.js";
+import {
+  ACTION_REQUIRED_SCOPE,
+  BRIDGE_ACTIONS,
+  WRITE_ACTIONS,
+  type BridgeAction,
+  type McpScope,
+} from "../shared/protocol.js";
 import type { HostToShimMessage, ShimToHostMessage } from "./messages.js";
 import { isShimToHostMessage } from "./messages.js";
 
@@ -158,6 +165,12 @@ export class SessionHandler {
   }
 
   private handlePair(message: Extract<ShimToHostMessage, { t: "pair" }>): void {
+    // Pairing is only for a fresh unauthenticated connection. An already-ready session must
+    // disconnect and re-pair (or the user revokes) rather than stacking a second identity.
+    if (this.phase === "ready" || this.phase === "challenged") {
+      this.deny("INVALID_REQUEST");
+      return;
+    }
     const result = this.deps.pairingManager.requestPairing({
       clientName: message.clientName,
       requestedScopes: message.requestedScopes,
@@ -182,7 +195,36 @@ export class SessionHandler {
       return;
     }
 
-    const isWrite = WRITE_ACTIONS.includes(message.action);
+    // Defense in depth: reject unknown actions and missing scopes here, not only in the extension
+    // or the shim's tools/list filter (a hand-written socket client can bypass tools/list).
+    if (!(BRIDGE_ACTIONS as readonly string[]).includes(message.action)) {
+      this.sendResult(message.id, {
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: `unknown action: ${String(message.action)}` },
+      });
+      return;
+    }
+    const action = message.action as BridgeAction;
+    if (action.startsWith("operations.")) {
+      if (!hasAnyWriteScope(this.scopes)) {
+        this.sendResult(message.id, {
+          ok: false,
+          error: { code: "INSUFFICIENT_SCOPE", message: "operations require a write scope" },
+        });
+        return;
+      }
+    } else {
+      const required = ACTION_REQUIRED_SCOPE[action];
+      if (!this.scopes.includes(required)) {
+        this.sendResult(message.id, {
+          ok: false,
+          error: { code: "INSUFFICIENT_SCOPE", message: `missing scope ${required}` },
+        });
+        return;
+      }
+    }
+
+    const isWrite = WRITE_ACTIONS.includes(action);
     const limiter = isWrite ? this.deps.writeLimiter : this.deps.readLimiter;
     const rate = limiter.check(this.clientId);
     if (!rate.allowed) {
@@ -199,7 +241,11 @@ export class SessionHandler {
     }
 
     try {
-      const outcome = await this.deps.dispatchBridgeCall(this.clientId, message.action, message.input);
+      const outcome = await this.deps.dispatchBridgeCall(this.clientId, action, message.input);
+      // Refresh lastUsed on every successful call so the settings UI is not stuck at auth time.
+      if (outcome.ok) {
+        void this.deps.tokenStore.touchLastUsed(this.clientId);
+      }
       this.sendResult(message.id, outcome);
     } finally {
       this.deps.concurrencyLimiter.release(this.clientId);

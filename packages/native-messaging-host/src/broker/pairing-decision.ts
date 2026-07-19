@@ -2,7 +2,7 @@ import * as crypto from "node:crypto";
 import { generateToken, hashToken, type TokenStore } from "../auth/token-store.js";
 import type { PairingManager } from "../auth/pairing.js";
 import type { SessionHandler } from "./session.js";
-import type { McpScope } from "../shared/protocol.js";
+import { MCP_SCOPES, type McpScope } from "../shared/protocol.js";
 
 export interface PairDecisionPayload {
   pairingId: string;
@@ -44,7 +44,12 @@ export async function handlePairingDecision(deps: PairingDecisionDeps, payload: 
 
   const clientId = payload.clientId ?? crypto.randomUUID();
   const token = generateToken();
-  const grantedScopes = payload.grantedScopes ?? [];
+  // Never trust the extension's grantedScopes blindly: only scopes that (1) are in the catalog
+  // and (2) were actually requested on this pairing may be granted.
+  const requested = new Set(pairing.requestedScopes);
+  const grantedScopes = (payload.grantedScopes ?? []).filter(
+    (scope): scope is McpScope => (MCP_SCOPES as readonly string[]).includes(scope) && requested.has(scope)
+  );
   const now = Date.now();
 
   await deps.tokenStore.addClient({

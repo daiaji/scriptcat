@@ -180,7 +180,9 @@ export default {
             // Firefox native messaging requires an explicit gecko.id (MDN). Inject the same
             // beta/stable IDs pack.js uses so temporary about:debugging loads can register
             // the native host against a stable allowed_extensions entry.
-            if (enableMCP) {
+            // Always inject gecko settings for temporary Firefox loads (about:debugging).
+            // strict_min_version matches #1561 (sandbox manifest needs Firefox 154.0a1+).
+            {
               const geckoId = isBeta
                 ? "{44ab8538-2642-46b0-8a57-3942dbc1a33b}"
                 : "{8e515334-52b5-4cc5-b4e8-675d50af677d}";
@@ -191,7 +193,7 @@ export default {
               ).browser_specific_settings = {
                 gecko: {
                   id: geckoId,
-                  strict_min_version: "136.0",
+                  strict_min_version: "154.0a1",
                 },
               };
             }

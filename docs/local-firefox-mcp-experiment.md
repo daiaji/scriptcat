@@ -1,12 +1,12 @@
 # Local experiment: ScriptCat MCP Bridge on Firefox
 
-> **Not upstream.** This is a local branch experiment (`local/mcp-bridge`) that:
+> **Not upstream.** Branch `local/mcp-bridge` currently stacks:
 >
-> 1. Merges PR [#1573](https://github.com/scriptscat/scriptcat/pull/1573) onto current `main`
-> 2. Removes the Firefox hard-gate on the MCP bridge UI / SW init
-> 3. Extends the native-messaging host for Firefox (`allowed_extensions` + gecko id argv)
+> 1. `main` + PR [#1573](https://github.com/scriptscat/scriptcat/pull/1573) (MCP bridge)
+> 2. PR [#1561](https://github.com/scriptscat/scriptcat/pull/1561) (Firefox MV3 runtime / sandbox / keep-alive)
+> 3. Local: drop Firefox MCP hard-gate + native host Firefox support
 >
-> Event-page lifecycle vs Chrome SW is still unproven — expect reconnect flakes.
+> **Browser requirement:** Firefox **≥ 154.0a1** (Nightly). Dev Edition 152 is below the bar and may fail sandbox paths from #1561.
 
 ## Build
 
@@ -28,10 +28,10 @@ node dist/host.js --doctor
 
 Gecko IDs injected by the build (same as `scripts/pack.js`):
 
-| Build | gecko.id |
-|-------|----------|
-| beta / dev (`version` has `-`) | `{44ab8538-2642-46b0-8a57-3942dbc1a33b}` |
-| stable | `{8e515334-52b5-4cc5-b4e8-675d50af677d}` |
+| Build | gecko.id | strict_min_version |
+|-------|----------|--------------------|
+| beta / dev (`version` has `-`) | `{44ab8538-2642-46b0-8a57-3942dbc1a33b}` | `154.0a1` |
+| stable | `{8e515334-52b5-4cc5-b4e8-675d50af677d}` | `154.0a1` |
 
 Current package version is `1.5.0-beta` → use the beta id.
 

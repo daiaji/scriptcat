@@ -48,6 +48,7 @@ type McpBridgeRequest = {
     | "scripts.list"
     | "scripts.metadata.get"
     | "scripts.source.get"
+    | "logs.query"
     | "scripts.install.prepare"
     | "scripts.toggle.request"
     | "scripts.delete.request"
@@ -73,18 +74,23 @@ type McpBridgeResponse =
     };
 ```
 
-Scopes: `scripts:list`, `scripts:metadata:read`, `scripts:source:read`, `scripts:install:request`,
+Scopes: `scripts:list`, `scripts:metadata:read`, `scripts:source:read`, `logs:read`, `scripts:install:request`,
 `scripts:toggle:request`, `scripts:delete:request`. `scripts.install.prepare`,
 `scripts.toggle.request`, and `scripts.delete.request` additionally require the session-only
 "write mode" switch to be on (`WRITE_MODE_DISABLED` otherwise).
 
 Reads return a `contentTrust` tag (`"untrusted-user-script-metadata"` /
-`"untrusted-user-script-source"`) on every script-derived payload. `scripts.install.prepare` takes
+`"untrusted-user-script-source"` / `"untrusted-extension-logs"`) on every script-derived or runtime-log
+payload. `logs.query` reads ScriptCat's local extension/script logs with optional time-window, level,
+text, and script UUID filters. Log messages and labels are untrusted runtime data and may include
+sensitive values emitted by scripts. `scripts.install.prepare` takes
 exactly one of `url` (https-only, no embedded credentials, no private/loopback hosts) or `code`
 (≤512 KiB — the host→browser native-messaging frame cap leaves headroom above that; larger scripts
-must be supplied by `url`, fetched by the extension itself). Writes return a `PendingOperationRef`
-(`{ operationId, status: "awaiting_user", kind, expiresAt }`); nothing mutates until a human
-approves via `install.html` or `mcp_confirm.html`.
+must be supplied by `url`, fetched by the extension itself). The MCP tool `request_script_install`
+additionally accepts `path` (absolute local file): the **shim** reads the file and rewrites the
+bridge call to `{ code }` — `path` never crosses the socket or reaches the extension. Writes return
+a `PendingOperationRef` (`{ operationId, status: "awaiting_user", kind, expiresAt }`); nothing
+mutates until a human approves via `install.html` or `mcp_confirm.html`.
 
 `scripts.source.get` is gated separately from its scope check: holding `scripts:source:read`
 authorizes the *capability*, but the first read of a given script by a given client additionally

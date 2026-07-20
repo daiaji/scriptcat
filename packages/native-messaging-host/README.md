@@ -14,7 +14,7 @@ executables built from this package:
   extension over stdio native messaging.
 - **`scriptcat-mcp`** (`src/shim.ts`) — the stdio MCP server your AI client (Claude Desktop, Claude
   Code, or any other MCP client) launches. It exposes the `list_scripts`, `get_script_source`,
-  `request_script_install`, etc. tools, and forwards them to the host over a local Unix socket or
+  `get_logs`, `request_script_install`, etc. tools, and forwards them to the host over a local Unix socket or
   Windows named pipe.
 
 There is no HTTP listener anywhere in this package — every transport is stdio or OS-local IPC.

@@ -18,7 +18,7 @@ import { createIpcEndpoint } from "./broker/ipc.js";
 import { BrokerServer } from "./broker/server.js";
 import { handlePairingDecision, type PairDecisionPayload } from "./broker/pairing-decision.js";
 import { NativeChannel } from "./native/channel.js";
-import type { McpBridgeRequest, McpBridgeResponse } from "./shared/protocol.js";
+import { MCP_SCOPES, type McpBridgeRequest, type McpBridgeResponse, type McpScope } from "./shared/protocol.js";
 import { generateManifest, serializeManifest } from "./installers/lib/manifest-gen.js";
 
 const HOST_VERSION = "0.1.0";
@@ -127,6 +127,16 @@ async function main(): Promise<void> {
         void tokenStore.revoke(clientId).then(() => {
           // Drop live sockets immediately — revoked tokens must not keep calling until disconnect.
           server.closeSessionsForClient(clientId);
+          pushClientSync();
+        });
+        return;
+      }
+      case "client.updateScopes": {
+        const { clientId, scopes } = envelope.payload as { clientId: string; scopes: unknown };
+        const validScopes = Array.isArray(scopes)
+          ? scopes.filter((scope): scope is McpScope => (MCP_SCOPES as readonly string[]).includes(String(scope)))
+          : [];
+        void tokenStore.updateScopes(clientId, validScopes).then(() => {
           pushClientSync();
         });
         return;

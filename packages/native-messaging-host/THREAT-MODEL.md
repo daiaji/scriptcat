@@ -77,6 +77,18 @@ never fetches URLs):
   layer.
 - Response size is capped at 2 MiB, enforced by aborting the stream, not by a post-hoc check.
 
+## Local path install (`request_script_install` with `path`)
+
+Shim-only convenience: the MCP process (already running as the interactive user) reads an
+**absolute** regular file and converts it to inline `code` before calling the bridge. Constraints:
+
+- Absolute path only (no cwd-relative paths).
+- Regular file; size ≤ `rawInlineScriptMaxBytes` (512 KiB), same as inline `code`.
+- Content must contain `==UserScript==`.
+- `path` is never sent on the socket; the extension still only sees `url` or `code`.
+- Same human-approval gate as other installs. Residual risk is the same as any local-process
+  read of a path the agent (or user) already controls — not a new network attack surface.
+
 ## Model-facing injection defenses
 
 - Every script-derived string crosses to the agent only inside structured JSON carrying

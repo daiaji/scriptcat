@@ -12,7 +12,7 @@
   由 Chrome 启动；它负责鉴权，并通过 stdio native messaging 把已配对 MCP 客户端的请求转发给扩展。
 - **`scriptcat-mcp`**（`src/shim.ts`）—— 你的 AI 客户端（Claude Desktop、Claude Code，或任何其他
   MCP 客户端）启动的 stdio MCP 服务器。它对外暴露 `list_scripts`、`get_script_source`、
-  `request_script_install` 等工具，并通过一个本地 Unix socket 或 Windows 命名管道把它们转发给主机。
+  `get_logs`、`request_script_install` 等工具，并通过一个本地 Unix socket 或 Windows 命名管道把它们转发给主机。
 
 本包中不存在任何网络监听端口——所有传输链路都是 stdio 或操作系统本地的 IPC。
 

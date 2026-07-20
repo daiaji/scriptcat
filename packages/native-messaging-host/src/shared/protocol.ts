@@ -24,6 +24,7 @@ export const NATIVE_MESSAGE_TYPES = [
   "pair.request",
   "pair.decision",
   "client.revoke",
+  "client.updateScopes",
   "client.sync",
   "operations.changed",
   "ping",
@@ -55,7 +56,20 @@ export const MCP_SCOPES = [
   "scripts:list",
   "scripts:metadata:read",
   "scripts:source:read",
+  "scripts:source:search",
+  "scripts:diagnostics:read",
+  "runtime:read",
+  "values:read",
+  "values:write:request",
+  "resources:read",
+  "resources:refresh:request",
+  "permissions:read",
+  "permissions:update:request",
+  "devSession:manage",
+  "logs:read",
   "scripts:install:request",
+  "scripts:update:request",
+  "scripts:patch:request",
   "scripts:toggle:request",
   "scripts:delete:request",
 ] as const;
@@ -65,8 +79,27 @@ export type McpScope = (typeof MCP_SCOPES)[number];
 export const BRIDGE_ACTIONS = [
   "scripts.list",
   "scripts.metadata.get",
+  "scripts.header.get",
   "scripts.source.get",
+  "scripts.source.slice",
+  "scripts.source.search",
+  "scripts.parse",
+  "scripts.diff",
+  "runtime.status.get",
+  "values.list",
+  "values.set.request",
+  "values.delete.request",
+  "resources.list",
+  "resources.refresh.request",
+  "permissions.list",
+  "permissions.update.request",
+  "devSession.status",
+  "devSession.start",
+  "devSession.stop",
+  "logs.query",
   "scripts.install.prepare",
+  "scripts.update.request",
+  "scripts.patch.request",
   "scripts.toggle.request",
   "scripts.delete.request",
   "operations.get",
@@ -93,7 +126,19 @@ export const BRIDGE_ERROR_CODES = [
 
 export type BridgeErrorCode = (typeof BRIDGE_ERROR_CODES)[number];
 
-export const OPERATION_KINDS = ["install", "update", "enable", "disable", "delete", "source_disclosure"] as const;
+export const OPERATION_KINDS = [
+  "install",
+  "update",
+  "patch",
+  "enable",
+  "disable",
+  "delete",
+  "source_disclosure",
+  "values_set",
+  "values_delete",
+  "resources_refresh",
+  "permissions_update",
+] as const;
 
 export type OperationKind = (typeof OPERATION_KINDS)[number];
 
@@ -196,6 +241,35 @@ export interface ScriptsSourceGetInput {
 }
 export type ScriptsSourceGetResult = ScriptSource;
 
+export type LogLevel = "none" | "trace" | "debug" | "info" | "warn" | "error";
+
+export interface LogEntry {
+  id: number;
+  level: LogLevel;
+  message: string;
+  label: Record<string, unknown>;
+  createtime: number;
+}
+
+export interface LogsQueryInput {
+  startTime?: number;
+  endTime?: number;
+  sinceMs?: number;
+  limit?: number;
+  level?: LogLevel;
+  textContains?: string;
+  scriptUuid?: string;
+}
+
+export interface LogsQueryResult {
+  logs: LogEntry[];
+  total: number;
+  truncated: boolean;
+  startTime: number;
+  endTime: number;
+  contentTrust: "untrusted-extension-logs";
+}
+
 export interface ScriptsInstallPrepareInput {
   url?: string;
   code?: string;
@@ -236,6 +310,7 @@ export interface BridgeActionSchema {
   "scripts.list": { input: ScriptsListInput; result: ScriptsListResult };
   "scripts.metadata.get": { input: ScriptsMetadataGetInput; result: ScriptsMetadataGetResult };
   "scripts.source.get": { input: ScriptsSourceGetInput; result: ScriptsSourceGetResult };
+  "logs.query": { input: LogsQueryInput; result: LogsQueryResult };
   "scripts.install.prepare": { input: ScriptsInstallPrepareInput; result: ScriptsInstallPrepareResult };
   "scripts.toggle.request": { input: ScriptsToggleRequestInput; result: ScriptsToggleRequestResult };
   "scripts.delete.request": { input: ScriptsDeleteRequestInput; result: ScriptsDeleteRequestResult };
@@ -253,8 +328,27 @@ export interface BridgeActionSchema {
 export const ACTION_REQUIRED_SCOPE: Record<BridgeAction, McpScope> = {
   "scripts.list": "scripts:list",
   "scripts.metadata.get": "scripts:metadata:read",
+  "scripts.header.get": "scripts:metadata:read",
   "scripts.source.get": "scripts:source:read",
+  "scripts.source.slice": "scripts:source:read",
+  "scripts.source.search": "scripts:source:search",
+  "scripts.parse": "scripts:diagnostics:read",
+  "scripts.diff": "scripts:diagnostics:read",
+  "runtime.status.get": "runtime:read",
+  "values.list": "values:read",
+  "values.set.request": "values:write:request",
+  "values.delete.request": "values:write:request",
+  "resources.list": "resources:read",
+  "resources.refresh.request": "resources:refresh:request",
+  "permissions.list": "permissions:read",
+  "permissions.update.request": "permissions:update:request",
+  "devSession.status": "devSession:manage",
+  "devSession.start": "devSession:manage",
+  "devSession.stop": "devSession:manage",
+  "logs.query": "logs:read",
   "scripts.install.prepare": "scripts:install:request",
+  "scripts.update.request": "scripts:update:request",
+  "scripts.patch.request": "scripts:patch:request",
   "scripts.toggle.request": "scripts:toggle:request",
   "scripts.delete.request": "scripts:delete:request",
   // Operation-plumbing actions require ownership of the operation, not a fixed scope; any write
@@ -267,6 +361,12 @@ export const ACTION_REQUIRED_SCOPE: Record<BridgeAction, McpScope> = {
 /** Write actions that require the session-only "allow write requests" flag to be on. */
 export const WRITE_ACTIONS: readonly BridgeAction[] = [
   "scripts.install.prepare",
+  "scripts.update.request",
+  "scripts.patch.request",
+  "values.set.request",
+  "values.delete.request",
+  "resources.refresh.request",
+  "permissions.update.request",
   "scripts.toggle.request",
   "scripts.delete.request",
 ] as const;

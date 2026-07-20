@@ -6,6 +6,10 @@ import {
   TOOL_DESCRIPTIONS,
   visibleTools,
   toToolResult,
+  parseToolArgs,
+  resolveInstallInput,
+  resolveLocalCodeInput,
+  type InstallToolArgs,
   type ToolName,
 } from "./tools.js";
 import { buildSourceResourceUri, parseSourceResourceUri } from "./resources.js";
@@ -60,9 +64,11 @@ export function buildMcpServer(deps: ShimServerDeps): McpServer {
 
 function registerTool(server: McpServer, deps: ShimServerDeps, tool: ToolName): void {
   const action = TOOL_TO_ACTION[tool];
+  // Pass the ZodObject itself so the SDK can read `.shape` into tools/list JSON Schema.
+  // Do not wrap with .refine() — see parseToolArgs / TOOL_INPUT_SCHEMAS comments.
   server.registerTool(
     tool,
-    { description: TOOL_DESCRIPTIONS[tool], inputSchema: schemaShape(TOOL_INPUT_SCHEMAS[tool]) },
+    { description: TOOL_DESCRIPTIONS[tool], inputSchema: TOOL_INPUT_SCHEMAS[tool] },
     async (args: unknown) => {
       if (tool === "server_info") {
         return toToolResult({
@@ -70,18 +76,44 @@ function registerTool(server: McpServer, deps: ShimServerDeps, tool: ToolName): 
           result: { name: "scriptcat", version: deps.serverVersion, scopes: deps.getScopes() },
         });
       }
+      const parsed = parseToolArgs(tool, args);
+      if (!parsed.ok) {
+        return toToolResult({
+          ok: false,
+          error: { code: "INVALID_REQUEST", message: parsed.message },
+        });
+      }
+      let bridgeInput = parsed.data;
+      // path → code happens only in the shim (local disk); bridge still receives url|code only.
+      if (tool === "request_script_install") {
+        const resolved = resolveInstallInput(parsed.data as InstallToolArgs);
+        if (!resolved.ok) {
+          return toToolResult({
+            ok: false,
+            error: { code: "INVALID_REQUEST", message: resolved.message },
+          });
+        }
+        bridgeInput = resolved.data;
+      }
+      if (tool === "parse_userscript" || tool === "request_script_update") {
+        const resolved = resolveLocalCodeInput(parsed.data as InstallToolArgs);
+        if (!resolved.ok) {
+          return toToolResult({ ok: false, error: { code: "INVALID_REQUEST", message: resolved.message } });
+        }
+        bridgeInput = resolved.data;
+      }
+      if (tool === "diff_script_source" && (parsed.data as { path?: string }).path) {
+        const resolved = resolveLocalCodeInput(parsed.data as InstallToolArgs);
+        if (!resolved.ok) {
+          return toToolResult({ ok: false, error: { code: "INVALID_REQUEST", message: resolved.message } });
+        }
+        bridgeInput = resolved.data;
+      }
       // action is always defined for every non-server_info tool (see tools.ts TOOL_TO_ACTION).
-      const outcome = await callBridge(deps, action!, args);
+      const outcome = await callBridge(deps, action!, bridgeInput);
       return toToolResult(outcome);
     }
   );
-}
-
-// registerTool's inputSchema parameter accepts either a full zod schema or a raw shape object;
-// our TOOL_INPUT_SCHEMAS are already ZodObject instances, which satisfy the SDK's AnySchema
-// union directly.
-function schemaShape<T>(schema: T): T {
-  return schema;
 }
 
 function registerSourceResource(server: McpServer, deps: ShimServerDeps): void {

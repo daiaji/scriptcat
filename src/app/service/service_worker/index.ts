@@ -33,6 +33,7 @@ import { McpBridge } from "@App/app/service/service_worker/mcp/bridge";
 import { McpController } from "@App/app/service/service_worker/mcp/controller";
 import { McpUIService } from "@App/app/service/service_worker/mcp/service";
 import { hookFirefoxEventPageKeepAliveLoop, hookServiceWorkerKeepAliveLoop } from "../offscreen/keep_alive";
+import { PermissionDAO } from "@App/app/repo/permission";
 
 // service worker的管理器
 export default class ServiceWorkerManager {
@@ -147,10 +148,23 @@ export default class ServiceWorkerManager {
     // Firefox 同样暴露 connectNative；原先因 MV3 事件页生命周期未验证而硬排除，本地实验分支已放开。
     if (EnableMCP && typeof chrome.runtime?.connectNative === "function") {
       const mcpClientDAO = new McpClientDAO();
-      const mcpApproval = new McpApprovalService(script, scriptDAO, script.scriptCodeDAO, mcpClientDAO);
+      const mcpApproval = new McpApprovalService(
+        script,
+        scriptDAO,
+        script.scriptCodeDAO,
+        mcpClientDAO,
+        undefined,
+        undefined,
+        value,
+        resource,
+        new PermissionDAO()
+      );
       const mcpBridge = new McpBridge(scriptDAO, script.scriptCodeDAO, mcpClientDAO, mcpApproval);
       const mcpController = new McpController(systemConfig, mcpBridge, this.mq, mcpClientDAO);
-      mcpBridge.setWriteSessionChecker(() => mcpController.isWriteSessionActive());
+      mcpBridge.setWriteSessionController({
+        isActive: () => mcpController.isWriteSessionActive(),
+        setActive: (active) => mcpController.setWriteSessionActive(active),
+      });
       mcpController.initialize();
       const mcpUIService = new McpUIService(this.api.group("mcp"), mcpController, mcpApproval, mcpClientDAO);
       mcpUIService.init();

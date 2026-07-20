@@ -12,11 +12,17 @@ import {
 } from "@App/app/repo/scripts";
 import { McpClientDAO, McpOperationDAO, type McpOperation } from "@App/app/repo/mcp";
 import type { TScriptInstallParam, TScriptInstallReturn } from "@App/app/service/service_worker/script";
+import type { ValueService } from "@App/app/service/service_worker/value";
+import type { ResourceService } from "@App/app/service/service_worker/resource";
+import type { PermissionDAO } from "@App/app/repo/permission";
+import type { ResourceType } from "@App/app/repo/resource";
 import type { InstallSource } from "@App/app/service/service_worker/types";
 import { openInCurrentTab } from "@App/pkg/utils/utils";
+import { encodeRValue } from "@App/pkg/utils/message_value";
 import { validateInstallUrl, fetchInstallSourceWithPolicy, UrlPolicyViolation } from "./url_policy";
 import { McpBridgeError } from "./errors";
 import type { OperationStatusResult, PendingOperationRef } from "./types";
+import { applyUnifiedPatch } from "./script_tools";
 
 // 5 分钟批准有效期，足够用户切换到弹出的确认窗口完成决定，又不至于让过期请求悬挂太久。
 export const APPROVAL_TTL_MS = 5 * 60_000;
@@ -71,7 +77,10 @@ export class McpApprovalService {
     private readonly scriptCodeDAO: Pick<ScriptCodeDAO, "get">,
     private readonly clientDAO: Pick<McpClientDAO, "get" | "save"> = new McpClientDAO(),
     private readonly operationDAO: McpOperationDAO = new McpOperationDAO(),
-    private readonly tempStorageDAO: TempStorageDAO = new TempStorageDAO()
+    private readonly tempStorageDAO: TempStorageDAO = new TempStorageDAO(),
+    private readonly valueService?: Pick<ValueService, "setValues">,
+    private readonly resourceService?: Pick<ResourceService, "updateResourceByTypes">,
+    private readonly permissionDAO?: Pick<PermissionDAO, "save">
   ) {}
 
   private async assertPendingBudget(clientId: string): Promise<void> {
@@ -168,12 +177,256 @@ export class McpApprovalService {
     return toRef(operation);
   }
 
+  async prepareUpdate(params: {
+    clientId: string;
+    requestingClientName: string;
+    uuid: string;
+    code: string;
+    expectedSha256: string;
+    enableAfterUpdate?: boolean;
+  }): Promise<PendingOperationRef> {
+    return this.prepareCodeChange({ ...params, kind: "update" });
+  }
+
+  async preparePatch(params: {
+    clientId: string;
+    requestingClientName: string;
+    uuid: string;
+    patch: string;
+    expectedSha256: string;
+    enableAfterApply?: boolean;
+  }): Promise<PendingOperationRef> {
+    const currentCode = await this.getExistingCodeForChange(params.uuid, params.expectedSha256);
+    const nextCode = applyUnifiedPatch(currentCode, params.patch);
+    return this.prepareCodeChange({
+      clientId: params.clientId,
+      requestingClientName: params.requestingClientName,
+      uuid: params.uuid,
+      code: nextCode,
+      expectedSha256: params.expectedSha256,
+      enableAfterUpdate: params.enableAfterApply,
+      kind: "patch",
+      patch: params.patch,
+    });
+  }
+
+  async applyUpdateDirect(params: {
+    uuid: string;
+    code: string;
+    expectedSha256: string;
+    enableAfterUpdate?: boolean;
+  }): Promise<{ uuid: string; name: string; enabled: boolean }> {
+    const currentCode = await this.getExistingCodeForChange(params.uuid, params.expectedSha256);
+    return this.applyCodeChangeNow(params.uuid, currentCode, params.code, params.enableAfterUpdate);
+  }
+
+  async applyPatchDirect(params: {
+    uuid: string;
+    patch: string;
+    expectedSha256: string;
+    enableAfterApply?: boolean;
+  }): Promise<{ uuid: string; name: string; enabled: boolean }> {
+    const currentCode = await this.getExistingCodeForChange(params.uuid, params.expectedSha256);
+    return this.applyCodeChangeNow(
+      params.uuid,
+      currentCode,
+      applyUnifiedPatch(currentCode, params.patch),
+      params.enableAfterApply
+    );
+  }
+
+  private async getExistingCodeForChange(uuid: string, expectedSha256: string): Promise<string> {
+    const target = await this.scriptDAO.get(uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    const existingCode = await this.scriptCodeDAO.get(uuid);
+    if (!existingCode) throw new McpBridgeError("NOT_FOUND", "script source not found");
+    const currentHash = sha256OfText(existingCode.code);
+    if (currentHash !== expectedSha256) {
+      throw new McpBridgeError("CONFLICT", "target script changed since the agent read it");
+    }
+    return existingCode.code;
+  }
+
+  private async prepareCodeChange(params: {
+    clientId: string;
+    requestingClientName: string;
+    uuid: string;
+    code: string;
+    expectedSha256: string;
+    enableAfterUpdate?: boolean;
+    kind: "update" | "patch";
+    patch?: string;
+  }): Promise<PendingOperationRef> {
+    await this.getExistingCodeForChange(params.uuid, params.expectedSha256);
+    if (new TextEncoder().encode(params.code).length > INLINE_CODE_MAX_BYTES) {
+      throw new McpBridgeError("PAYLOAD_TOO_LARGE", "inline code exceeds 512 KiB");
+    }
+    await this.assertPendingBudget(params.clientId);
+
+    const target = await this.scriptDAO.get(params.uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    const contentHash = sha256OfText(params.code);
+    const stagedUuid = uuidv4();
+    const { script } = await prepareScriptByCode(params.code, target.origin || "", params.uuid, true);
+    const operationId = uuidv4();
+    const now = Date.now();
+    const operation: McpOperation = {
+      operationId,
+      clientId: params.clientId,
+      kind: params.kind,
+      status: "awaiting_user",
+      createdAt: now,
+      expiresAt: now + APPROVAL_TTL_MS,
+      contentHash,
+      stagedUuid,
+      targetUuid: params.uuid,
+      existingCodeHash: params.expectedSha256,
+      requestedEnabledState: !!params.enableAfterUpdate,
+      patch: params.patch,
+    };
+    await this.operationDAO.save(operation);
+
+    const si = (await createTempCodeEntry(
+      true,
+      stagedUuid,
+      params.code,
+      target.origin || "",
+      "mcp",
+      script.metadata,
+      {}
+    )) as [boolean, ScriptInfo, Record<string, unknown>];
+    si[1].uuid = params.uuid;
+    si[1].mcp = { operationId, requestingClientName: params.requestingClientName, contentHash };
+    await this.tempStorageDAO.save({ key: stagedUuid, value: si, savedAt: now, type: TempStorageItemType.tempCode });
+    await openInCurrentTab(`/src/mcp_confirm.html?op=${operationId}`);
+    return toRef(operation);
+  }
+
   async requestToggle(params: { clientId: string; uuid: string; enable: boolean }): Promise<PendingOperationRef> {
     return this.requestExistingScriptOperation(params.clientId, params.uuid, params.enable ? "enable" : "disable");
   }
 
   async requestDelete(params: { clientId: string; uuid: string }): Promise<PendingOperationRef> {
     return this.requestExistingScriptOperation(params.clientId, params.uuid, "delete");
+  }
+
+  async requestSetValue(params: {
+    clientId: string;
+    uuid: string;
+    key: string;
+    value: unknown;
+  }): Promise<PendingOperationRef> {
+    return this.requestValueOperation(params.clientId, params.uuid, "values_set", params.key, params.value);
+  }
+
+  async requestDeleteValue(params: { clientId: string; uuid: string; key: string }): Promise<PendingOperationRef> {
+    return this.requestValueOperation(params.clientId, params.uuid, "values_delete", params.key, undefined);
+  }
+
+  async setValueDirect(params: { uuid: string; key: string; value: unknown }): Promise<{ uuid: string; name: string }> {
+    const target = await this.scriptDAO.get(params.uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    await this.writeValue(params.uuid, params.key, params.value);
+    return { uuid: target.uuid, name: target.name };
+  }
+
+  async deleteValueDirect(params: { uuid: string; key: string }): Promise<{ uuid: string; name: string }> {
+    const target = await this.scriptDAO.get(params.uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    await this.writeValue(params.uuid, params.key, undefined);
+    return { uuid: target.uuid, name: target.name };
+  }
+
+  async requestRefreshResources(params: {
+    clientId: string;
+    uuid: string;
+    types: ResourceType[];
+  }): Promise<PendingOperationRef> {
+    const target = await this.scriptDAO.get(params.uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    await this.assertPendingBudget(params.clientId);
+    const operationId = uuidv4();
+    const now = Date.now();
+    const operation: McpOperation = {
+      operationId,
+      clientId: params.clientId,
+      kind: "resources_refresh",
+      status: "awaiting_user",
+      createdAt: now,
+      expiresAt: now + APPROVAL_TTL_MS,
+      targetUuid: params.uuid,
+      resourceTypes: params.types,
+      requestedEnabledState: false,
+    };
+    await this.operationDAO.save(operation);
+    await openInCurrentTab(`/src/mcp_confirm.html?op=${operationId}`);
+    return toRef(operation);
+  }
+
+  async requestUpdatePermission(params: {
+    clientId: string;
+    uuid: string;
+    permission: string;
+    permissionValue: string;
+    allow: boolean;
+  }): Promise<PendingOperationRef> {
+    const target = await this.scriptDAO.get(params.uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    await this.assertPendingBudget(params.clientId);
+    const operationId = uuidv4();
+    const now = Date.now();
+    const operation: McpOperation = {
+      operationId,
+      clientId: params.clientId,
+      kind: "permissions_update",
+      status: "awaiting_user",
+      createdAt: now,
+      expiresAt: now + APPROVAL_TTL_MS,
+      targetUuid: params.uuid,
+      permission: params.permission,
+      permissionValue: params.permissionValue,
+      permissionAllow: params.allow,
+      requestedEnabledState: false,
+    };
+    await this.operationDAO.save(operation);
+    await openInCurrentTab(`/src/mcp_confirm.html?op=${operationId}`);
+    return toRef(operation);
+  }
+
+  private async requestValueOperation(
+    clientId: string,
+    uuid: string,
+    kind: "values_set" | "values_delete",
+    key: string,
+    value: unknown
+  ): Promise<PendingOperationRef> {
+    const target = await this.scriptDAO.get(uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    await this.assertPendingBudget(clientId);
+    const tempValueKey = uuidv4();
+    const operationId = uuidv4();
+    const now = Date.now();
+    await this.tempStorageDAO.save({
+      key: tempValueKey,
+      value,
+      savedAt: now,
+      type: TempStorageItemType.tempValue,
+    });
+    const operation: McpOperation = {
+      operationId,
+      clientId,
+      kind,
+      status: "awaiting_user",
+      createdAt: now,
+      expiresAt: now + APPROVAL_TTL_MS,
+      targetUuid: uuid,
+      valueKey: key,
+      tempValueKey,
+      requestedEnabledState: false,
+    };
+    await this.operationDAO.save(operation);
+    await openInCurrentTab(`/src/mcp_confirm.html?op=${operationId}`);
+    return toRef(operation);
   }
 
   private async requestExistingScriptOperation(
@@ -334,6 +587,9 @@ export class McpApprovalService {
     switch (op.kind) {
       case "install":
         return this.executeInstall(op, options);
+      case "update":
+      case "patch":
+        return this.executeCodeChange(op, options);
       case "enable":
       case "disable":
         return this.executeToggle(op, op.kind === "enable");
@@ -341,6 +597,13 @@ export class McpApprovalService {
         return this.executeDelete(op);
       case "source_disclosure":
         return this.executeSourceDisclosure(op, options);
+      case "values_set":
+      case "values_delete":
+        return this.executeValueOperation(op);
+      case "resources_refresh":
+        return this.executeResourceRefresh(op);
+      case "permissions_update":
+        return this.executePermissionUpdate(op);
       default:
         throw new McpBridgeError("INTERNAL_ERROR", `unsupported operation kind ${op.kind}`, op.operationId);
     }
@@ -380,6 +643,38 @@ export class McpApprovalService {
     return { uuid: script.uuid, name: script.name, enabled: script.status === SCRIPT_STATUS_ENABLE };
   }
 
+  private async executeCodeChange(op: McpOperation, options: { enable?: boolean }) {
+    const target = await this.assertTargetUnchanged(op);
+    const stagedUuid = op.stagedUuid!;
+    const stagedCode = await getTempCode(stagedUuid);
+    if (!stagedCode || sha256OfText(stagedCode) !== op.contentHash) {
+      throw new McpBridgeError("CONFLICT", "staged code changed since request", op.operationId);
+    }
+    const { script } = await prepareScriptByCode(stagedCode, target.origin || "", op.targetUuid!, true);
+    if (options.enable !== undefined) {
+      script.status = options.enable ? SCRIPT_STATUS_ENABLE : SCRIPT_STATUS_DISABLE;
+    }
+    await this.mutator.installScript({ script, code: stagedCode, upsertBy: "mcp" });
+    return { uuid: script.uuid, name: script.name, enabled: script.status === SCRIPT_STATUS_ENABLE };
+  }
+
+  private async applyCodeChangeNow(uuid: string, currentCode: string, nextCode: string, enable?: boolean) {
+    if (new TextEncoder().encode(nextCode).length > INLINE_CODE_MAX_BYTES) {
+      throw new McpBridgeError("PAYLOAD_TOO_LARGE", "inline code exceeds 512 KiB");
+    }
+    const target = await this.scriptDAO.get(uuid);
+    if (!target) throw new McpBridgeError("NOT_FOUND", "script not found");
+    if (sha256OfText(currentCode) !== sha256OfText((await this.scriptCodeDAO.get(uuid))?.code ?? "")) {
+      throw new McpBridgeError("CONFLICT", "target script changed since the agent read it");
+    }
+    const { script } = await prepareScriptByCode(nextCode, target.origin || "", uuid, true);
+    if (enable !== undefined) {
+      script.status = enable ? SCRIPT_STATUS_ENABLE : SCRIPT_STATUS_DISABLE;
+    }
+    await this.mutator.installScript({ script, code: nextCode, upsertBy: "mcp" });
+    return { uuid: script.uuid, name: script.name, enabled: script.status === SCRIPT_STATUS_ENABLE };
+  }
+
   private async assertTargetUnchanged(op: McpOperation): Promise<Script> {
     const target = await this.scriptDAO.get(op.targetUuid!);
     if (!target) {
@@ -405,6 +700,58 @@ export class McpApprovalService {
     const target = await this.assertTargetUnchanged(op);
     await this.mutator.deleteScript(op.targetUuid!, "mcp");
     return { uuid: op.targetUuid, name: target.name };
+  }
+
+  private async executeValueOperation(op: McpOperation) {
+    const target = await this.scriptDAO.get(op.targetUuid!);
+    if (!target) throw new McpBridgeError("CONFLICT", "target script no longer exists", op.operationId);
+    const rawValue =
+      op.kind === "values_delete" ? undefined : await this.tempStorageDAO.getValue<unknown>(op.tempValueKey!);
+    if (op.kind === "values_set" && rawValue === undefined) {
+      throw new McpBridgeError("CONFLICT", "staged value missing or expired", op.operationId);
+    }
+    await this.writeValue(op.targetUuid!, op.valueKey!, rawValue);
+    return { uuid: op.targetUuid, name: target.name };
+  }
+
+  private async writeValue(uuid: string, key: string, value: unknown) {
+    if (!this.valueService) {
+      throw new McpBridgeError("INTERNAL_ERROR", "value service unavailable");
+    }
+    await this.valueService.setValues({
+      uuid,
+      keyValuePairs: [[key, encodeRValue(value)]],
+      isReplace: false,
+      valueSender: { runFlag: "mcp", tabId: -2 },
+    });
+  }
+
+  private async executeResourceRefresh(op: McpOperation) {
+    if (!this.resourceService) {
+      throw new McpBridgeError("INTERNAL_ERROR", "resource service unavailable", op.operationId);
+    }
+    const target = await this.scriptDAO.get(op.targetUuid!);
+    if (!target) throw new McpBridgeError("CONFLICT", "target script no longer exists", op.operationId);
+    await this.resourceService.updateResourceByTypes(target, (op.resourceTypes ?? []) as ResourceType[]);
+    return { uuid: target.uuid, name: target.name };
+  }
+
+  private async executePermissionUpdate(op: McpOperation) {
+    if (!this.permissionDAO) {
+      throw new McpBridgeError("INTERNAL_ERROR", "permission DAO unavailable", op.operationId);
+    }
+    const target = await this.scriptDAO.get(op.targetUuid!);
+    if (!target) throw new McpBridgeError("CONFLICT", "target script no longer exists", op.operationId);
+    const now = Date.now();
+    await this.permissionDAO.save({
+      uuid: target.uuid,
+      permission: op.permission!,
+      permissionValue: op.permissionValue!,
+      allow: op.permissionAllow!,
+      createtime: now,
+      updatetime: now,
+    });
+    return { uuid: target.uuid, name: target.name };
   }
 
   // Used by the human-facing approval pages (install.html / mcp_confirm.html), which are

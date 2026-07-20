@@ -15,6 +15,7 @@ export interface McpControllerFacade {
   readWriteSessionActive(): Promise<boolean>;
   stop(): void;
   notifyClientRevoked(clientId: string): void;
+  updateClientScopes(clientId: string, scopes: McpScope[]): void;
   getPendingPairing(): PendingPairing | undefined;
   decidePairing(pairingId: string, approved: boolean, grantedScopes: McpScope[]): void;
 }
@@ -41,6 +42,7 @@ export class McpUIService {
     this.group.on("getWriteSession", this.getWriteSession.bind(this));
     this.group.on("clients", this.getClients.bind(this));
     this.group.on("revokeClient", this.revokeClient.bind(this));
+    this.group.on("updateClientScopes", this.updateClientScopes.bind(this));
     this.group.on("revokeAllAndStop", this.revokeAllAndStop.bind(this));
     this.group.on("operation", this.getOperation.bind(this));
     this.group.on("operationDecision", this.decideOperation.bind(this));
@@ -102,6 +104,23 @@ export class McpUIService {
       decision: "allowed",
       result: "success",
       correlationId: clientId,
+    });
+  }
+
+  async updateClientScopes(param: { clientId: string; scopes: McpScope[] }): Promise<void> {
+    const client = await this.clientDAO.get(param.clientId);
+    if (!client || client.revoked) return;
+    await this.clientDAO.save({ ...client, scopes: param.scopes });
+    this.controller.updateClientScopes(param.clientId, param.scopes);
+    await this.auditDAO.append({
+      eventId: uuidv4(),
+      timestamp: Date.now(),
+      clientId: param.clientId,
+      clientName: client.displayName,
+      action: "client.update_scopes",
+      decision: "allowed",
+      result: "success",
+      correlationId: param.clientId,
     });
   }
 

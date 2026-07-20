@@ -28,6 +28,7 @@ const PAIRING_TTL_MS = 2 * 60_000;
 
 // Broadcast on every status transition so the Tools settings page updates live.
 export const McpStatusChanged = "mcpStatusChanged";
+export const McpClientsChanged = "mcpClientsChanged";
 // Broadcast when a `pair.request` arrives, so an already-open options page/mcp_confirm popup
 // can render the dialog without polling.
 export const McpPairingRequested = "mcpPairingRequested";
@@ -156,6 +157,7 @@ export class McpController {
     if (orphans.length > 0) {
       await Promise.all(orphans.map((id) => this.clientDAO.delete(id)));
     }
+    this.mq.publish(McpClientsChanged, {});
   }
 
   getPendingPairing(): PendingPairing | undefined {
@@ -222,6 +224,15 @@ export class McpController {
   // regardless.
   notifyClientRevoked(clientId: string): void {
     this.port?.postMessage({ v: 1, type: "client.revoke", requestId: uuidv4(), payload: { clientId } });
+  }
+
+  updateClientScopes(clientId: string, scopes: McpScope[]): void {
+    this.port?.postMessage({
+      v: 1,
+      type: "client.updateScopes",
+      requestId: uuidv4(),
+      payload: { clientId, scopes },
+    });
   }
 
   getStatus(): McpBridgeStatus {

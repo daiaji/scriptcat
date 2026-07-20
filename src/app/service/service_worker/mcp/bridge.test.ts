@@ -123,6 +123,7 @@ describe("McpBridge", () => {
       ["scripts.list", {}, "scripts:list"],
       ["scripts.metadata.get", { uuid: "00000000-0000-4000-8000-000000000000" }, "scripts:metadata:read"],
       ["scripts.source.get", { uuid: "00000000-0000-4000-8000-000000000000" }, "scripts:source:read"],
+      ["logs.query", { sinceMs: 60_000, limit: 10 }, "logs:read"],
       ["scripts.install.prepare", { code: "x" }, "scripts:install:request"],
       [
         "scripts.toggle.request",
@@ -154,6 +155,60 @@ describe("McpBridge", () => {
     laterFlag = true;
     const allowed = await bridge.handle(makeRequest("scripts.install.prepare", { code: VALID_SCRIPT_CODE }));
     expect(allowed.ok).toBe(true);
+  });
+
+  it("logs.query 按时间范围查询并支持文本/uuid/level 过滤与 limit 截断", async () => {
+    const logDAO = {
+      queryLogs: vi.fn(async () => [
+        {
+          id: 1,
+          level: "error",
+          message: "needle boom",
+          label: { uuid: "00000000-0000-4000-8000-000000000000" },
+          createtime: 20,
+        },
+        {
+          id: 2,
+          level: "info",
+          message: "needle ok",
+          label: { uuid: "00000000-0000-4000-8000-000000000000" },
+          createtime: 19,
+        },
+        {
+          id: 3,
+          level: "error",
+          message: "other",
+          label: { uuid: "11111111-1111-4111-8111-111111111111" },
+          createtime: 18,
+        },
+      ]),
+    };
+    bridge = new McpBridge(
+      scriptDAO,
+      scriptCodeDAO,
+      clientDAO,
+      approval,
+      auditDAO,
+      () => writeSessionActive,
+      logDAO as any
+    );
+    const response = await bridge.handle(
+      makeRequest("logs.query", {
+        startTime: 10,
+        endTime: 30,
+        limit: 1,
+        level: "error",
+        textContains: "needle",
+        scriptUuid: "00000000-0000-4000-8000-000000000000",
+      })
+    );
+    expect(response.ok).toBe(true);
+    if (response.ok) {
+      expect(logDAO.queryLogs).toHaveBeenCalledWith(10, 30);
+      expect(response.result).toMatchObject({ total: 1, truncated: false, startTime: 10, endTime: 30 });
+      expect((response.result as any).logs.map((log: any) => log.id)).toEqual([1]);
+      expect((response.result as any).contentTrust).toBe("untrusted-extension-logs");
+    }
   });
 
   it("input 含未知字段时返回 INVALID_REQUEST", async () => {

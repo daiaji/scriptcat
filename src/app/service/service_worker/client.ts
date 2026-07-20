@@ -533,6 +533,10 @@ export class MCPClient extends Client {
     return this.do("revokeClient", clientId);
   }
 
+  updateClientScopes(param: { clientId: string; scopes: McpScope[] }) {
+    return this.do("updateClientScopes", param);
+  }
+
   revokeAllAndStop() {
     return this.do("revokeAllAndStop");
   }

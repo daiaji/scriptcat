@@ -44,7 +44,14 @@ export interface McpOperation {
   stagedUuid?: string; // TempStorageDAO 的 key
   targetUuid?: string; // 更新/启用/禁用/删除的目标脚本
   existingCodeHash?: string; // 请求时目标脚本当前代码的 SHA-256
-  requestedEnabledState: false; // 安装操作恒为 false，仅为文档化约束保留字面量类型
+  patch?: string; // patch 操作的原始补丁文本；审批时重新应用并校验哈希
+  valueKey?: string;
+  tempValueKey?: string;
+  resourceTypes?: string[];
+  permission?: string;
+  permissionValue?: string;
+  permissionAllow?: boolean;
+  requestedEnabledState: boolean;
   decidedAt?: number;
   errorCode?: BridgeErrorCode;
 }

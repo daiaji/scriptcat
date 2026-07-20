@@ -2,6 +2,7 @@ import { Repo } from "./repo";
 
 export const TempStorageItemType = {
   tempCode: 1,
+  tempValue: 2,
 } as const;
 
 export type TempStorageItemType = ValueOf<typeof TempStorageItemType>;

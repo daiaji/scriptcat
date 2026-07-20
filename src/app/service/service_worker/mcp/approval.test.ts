@@ -447,17 +447,13 @@ describe("McpApprovalService", () => {
       expect(mutator.installScript).not.toHaveBeenCalled();
     });
 
-    it("批准一个类型不受支持的操作（如遗留/未实现的 kind）返回 INTERNAL_ERROR，而非静默成功", async () => {
-      // "update" is a valid OperationKind union member with no real create path anywhere in this
-      // codebase (only scripts.install.prepare ever creates operations, and it always stages a
-      // brand-new uuid — there is no MCP-triggered "update existing script" flow) —
-      // executeApproved's default branch exists specifically to fail loudly if one is ever seen.
+    it("批准一个类型不受支持的操作（如遗留/未知 kind）返回 INTERNAL_ERROR，而非静默成功", async () => {
       const client = makeClient();
       await clientDAO.save(client);
       await operationDAO.save({
         operationId: "fixture-op",
         clientId: client.clientId,
-        kind: "update",
+        kind: "legacy_unknown",
         status: "awaiting_user",
         createdAt: Date.now(),
         expiresAt: Date.now() + 5 * 60_000,

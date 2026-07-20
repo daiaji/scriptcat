@@ -11,7 +11,17 @@ import { PairingCode, PairingCountdown, PairingFields } from "./PairingFields";
 
 type OperationView = Awaited<ReturnType<typeof mcpClient.getOperation>>;
 
-type SupportedKind = "enable" | "disable" | "delete" | "source_disclosure";
+type SupportedKind =
+  | "enable"
+  | "disable"
+  | "update"
+  | "patch"
+  | "delete"
+  | "source_disclosure"
+  | "values_set"
+  | "values_delete"
+  | "resources_refresh"
+  | "permissions_update";
 
 const HOLD_TO_CONFIRM_MS = 1500;
 
@@ -153,7 +163,19 @@ export function McpConfirmView({ operationId }: { operationId: string }) {
               clientName: op.requestingClientName ?? "",
               scriptName: script?.name ?? op.targetUuid ?? "",
             })
-          : t("mcp:confirm_delete_title");
+          : kind === "update" || kind === "patch"
+            ? t(kind === "patch" ? "mcp:confirm_patch_title" : "mcp:confirm_update_title", {
+                scriptName: script?.name ?? op.targetUuid ?? "",
+              })
+            : kind === "values_set" || kind === "values_delete"
+              ? t(kind === "values_set" ? "mcp:confirm_values_set_title" : "mcp:confirm_values_delete_title", {
+                  scriptName: script?.name ?? op.targetUuid ?? "",
+                })
+              : kind === "resources_refresh"
+                ? t("mcp:confirm_resources_refresh_title", { scriptName: script?.name ?? op.targetUuid ?? "" })
+                : kind === "permissions_update"
+                  ? t("mcp:confirm_permissions_update_title", { scriptName: script?.name ?? op.targetUuid ?? "" })
+                  : t("mcp:confirm_delete_title");
 
   return (
     <PageShell>
@@ -223,6 +245,57 @@ export function McpConfirmView({ operationId }: { operationId: string }) {
             >
               {t("mcp:source_deny")}
             </Button>
+          </div>
+        ) : kind === "update" || kind === "patch" ? (
+          <div className="flex flex-col gap-2.5 pt-1">
+            <p className="text-center text-xs text-muted-foreground">{t("mcp:confirm_code_change_body")}</p>
+            <div className="flex gap-3">
+              <Button
+                size="lg"
+                data-testid="mcp-confirm-approve"
+                className="flex-1 font-semibold"
+                onClick={() => void decide(true, { enable: op.requestedEnabledState })}
+              >
+                {t("mcp:approve")}
+              </Button>
+              <Button
+                variant="secondary"
+                size="lg"
+                data-testid="mcp-confirm-reject"
+                autoFocus
+                className="flex-1 border border-border font-semibold"
+                onClick={() => void decide(false)}
+              >
+                {t("mcp:pair_reject")}
+              </Button>
+            </div>
+          </div>
+        ) : kind === "values_set" ||
+          kind === "values_delete" ||
+          kind === "resources_refresh" ||
+          kind === "permissions_update" ? (
+          <div className="flex flex-col gap-2.5 pt-1">
+            <p className="text-center text-xs text-muted-foreground">{t("mcp:confirm_metadata_change_body")}</p>
+            <div className="flex gap-3">
+              <Button
+                size="lg"
+                data-testid="mcp-confirm-approve"
+                className="flex-1 font-semibold"
+                onClick={() => void decide(true)}
+              >
+                {t("mcp:approve")}
+              </Button>
+              <Button
+                variant="secondary"
+                size="lg"
+                data-testid="mcp-confirm-reject"
+                autoFocus
+                className="flex-1 border border-border font-semibold"
+                onClick={() => void decide(false)}
+              >
+                {t("mcp:pair_reject")}
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="flex flex-col gap-2.5 pt-1">

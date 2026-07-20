@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { HelpCircle, ShieldAlert } from "lucide-react";
 import { SettingCard } from "../../../components/SettingCard";
@@ -6,6 +6,7 @@ import { SettingRow } from "../../../components/SettingRow";
 import { Switch } from "@App/pages/components/ui/switch";
 import { Button } from "@App/pages/components/ui/button";
 import { Badge } from "@App/pages/components/ui/badge";
+import { Checkbox } from "@App/pages/components/ui/checkbox";
 import { Popconfirm } from "@App/pages/components/ui/popconfirm";
 import {
   Dialog,
@@ -18,10 +19,12 @@ import {
 import { systemConfig, message, subscribeMessage } from "@App/pages/store/global";
 import { MCPClient } from "@App/app/service/service_worker/client";
 import type { McpClient, McpAuditEvent } from "@App/app/repo/mcp";
-import type { McpBridgeStatus } from "@App/app/service/service_worker/mcp/types";
+import type { McpBridgeStatus, McpScope } from "@App/app/service/service_worker/mcp/types";
 import { semTime } from "@App/locales/relative-date";
 import { notify } from "@App/pages/components/ui/toast";
 import { McpPairingDialog } from "./McpPairingDialog";
+import { SCOPE_ORDER } from "@App/pages/mcp_confirm/usePendingPairing";
+import { McpClientsChanged, McpStatusChanged } from "@App/app/service/service_worker/mcp/controller";
 
 let mcpClientInstance: MCPClient | undefined;
 function getMcpClient(): MCPClient {
@@ -46,7 +49,12 @@ async function fetchMcpState(): Promise<{
   ]);
   // Newest first: storage returns UUID-key order, not chronological.
   const sortedAudit = [...(audit ?? [])].sort((a, b) => b.timestamp - a.timestamp);
-  return { status, clients: clients ?? [], audit: sortedAudit, writeSession: !!writeSession };
+  return {
+    status,
+    clients: (clients ?? []).filter((client) => !client.revoked),
+    audit: sortedAudit,
+    writeSession: !!writeSession,
+  };
 }
 
 function StatusPill({ status, t }: { status: McpBridgeStatus; t: (key: string) => string }) {
@@ -71,6 +79,8 @@ export function McpSection({ register }: { register: (id: string) => (el: HTMLEl
   const [auditEvents, setAuditEvents] = useState<McpAuditEvent[]>([]);
   const [showEnableDialog, setShowEnableDialog] = useState(false);
   const [pendingPairingId, setPendingPairingId] = useState<string>();
+  const [editingClientId, setEditingClientId] = useState<string>();
+  const [editingScopes, setEditingScopes] = useState<Set<McpScope>>(new Set());
 
   const applyMcpState = (data: {
     status: McpBridgeStatus;
@@ -85,14 +95,14 @@ export function McpSection({ register }: { register: (id: string) => (el: HTMLEl
     setWriteSessionState(data.writeSession);
   };
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
     void fetchMcpState().then(applyMcpState);
-  };
+  }, []);
 
   useEffect(() => {
     void Promise.resolve(systemConfig.get("mcp_enabled")).then((v) => setEnabled(Boolean(v)));
-    void fetchMcpState().then(applyMcpState);
-  }, []);
+    refresh();
+  }, [refresh]);
 
   // In-page pairing dialog: McpController only skips its own popup when an options tab is
   // already open, so this page is the one responsible for rendering the decision surface in that
@@ -102,6 +112,15 @@ export function McpSection({ register }: { register: (id: string) => (el: HTMLEl
       setPendingPairingId(data.pairingId);
     });
   }, []);
+
+  useEffect(() => {
+    const unsubClients = subscribeMessage(McpClientsChanged, refresh);
+    const unsubStatus = subscribeMessage(McpStatusChanged, refresh);
+    return () => {
+      unsubClients();
+      unsubStatus();
+    };
+  }, [refresh]);
 
   const handleEnableToggle = (checked: boolean) => {
     if (!checked) {
@@ -126,6 +145,28 @@ export function McpSection({ register }: { register: (id: string) => (el: HTMLEl
   const handleRevokeClient = async (clientId: string) => {
     await getMcpClient().revokeClient(clientId);
     notify.success(t("mcp:client_revoke"));
+    void refresh();
+  };
+
+  const startEditScopes = (client: McpClient) => {
+    setEditingClientId(client.clientId);
+    setEditingScopes(new Set(client.scopes));
+  };
+
+  const toggleEditingScope = (scope: McpScope, checked: boolean | "indeterminate") => {
+    setEditingScopes((prev) => {
+      const next = new Set(prev);
+      if (checked === true) next.add(scope);
+      else next.delete(scope);
+      return next;
+    });
+  };
+
+  const saveEditingScopes = async () => {
+    if (!editingClientId) return;
+    await getMcpClient().updateClientScopes({ clientId: editingClientId, scopes: Array.from(editingScopes) });
+    notify.success(t("mcp:client_scopes_saved"));
+    setEditingClientId(undefined);
     void refresh();
   };
 
@@ -214,35 +255,70 @@ export function McpSection({ register }: { register: (id: string) => (el: HTMLEl
               <p className="text-xs text-muted-foreground">{t("mcp:clients_empty")}</p>
             ) : (
               <ul className="flex flex-col gap-2" data-testid="mcp_client_list">
-                {clients.map((client) => (
-                  <li
-                    key={client.clientId}
-                    className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
-                  >
-                    <div className="flex flex-col gap-1 min-w-0">
-                      <span className="text-[13px] font-medium text-foreground truncate">{client.displayName}</span>
-                      <div className="flex flex-wrap gap-1">
-                        {client.scopes.map((scope) => (
-                          <Badge key={scope} variant="outline">
-                            {scope}
-                          </Badge>
-                        ))}
-                      </div>
-                      <span className="text-xs text-muted-foreground">
-                        {t("mcp:client_last_used", { time: semTime(new Date(client.lastUsedAt)) })}
-                      </span>
-                    </div>
-                    <Popconfirm
-                      description={t("mcp:client_revoke_confirm")}
-                      destructive
-                      onConfirm={() => void handleRevokeClient(client.clientId)}
+                {clients.map((client) => {
+                  const isEditing = editingClientId === client.clientId;
+                  return (
+                    <li
+                      key={client.clientId}
+                      className="flex items-start justify-between gap-2 rounded-md border px-3 py-2"
                     >
-                      <Button size="xs" variant="outline" data-testid={`mcp_revoke_${client.clientId}`}>
-                        {t("mcp:client_revoke")}
-                      </Button>
-                    </Popconfirm>
-                  </li>
-                ))}
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <span className="text-[13px] font-medium text-foreground truncate">{client.displayName}</span>
+                        {isEditing ? (
+                          <div className="grid gap-2 py-1">
+                            {SCOPE_ORDER.map((scope) => (
+                              <label key={scope} className="flex items-center gap-2 text-xs text-foreground">
+                                <Checkbox
+                                  checked={editingScopes.has(scope)}
+                                  onCheckedChange={(checked) => toggleEditingScope(scope, checked)}
+                                />
+                                <span>{scope}</span>
+                              </label>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {client.scopes.map((scope) => (
+                              <Badge key={scope} variant="outline">
+                                {scope}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                        <span className="text-xs text-muted-foreground">
+                          {t("mcp:client_last_used", { time: semTime(new Date(client.lastUsedAt)) })}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 flex-col gap-2">
+                        {isEditing ? (
+                          <>
+                            <Button size="xs" variant="outline" onClick={() => void saveEditingScopes()}>
+                              {t("common:save")}
+                            </Button>
+                            <Button size="xs" variant="ghost" onClick={() => setEditingClientId(undefined)}>
+                              {t("mcp:cancel")}
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button size="xs" variant="outline" onClick={() => startEditScopes(client)}>
+                              {t("mcp:client_edit_scopes")}
+                            </Button>
+                            <Popconfirm
+                              description={t("mcp:client_revoke_confirm")}
+                              destructive
+                              onConfirm={() => void handleRevokeClient(client.clientId)}
+                            >
+                              <Button size="xs" variant="outline" data-testid={`mcp_revoke_${client.clientId}`}>
+                                {t("mcp:client_revoke")}
+                              </Button>
+                            </Popconfirm>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

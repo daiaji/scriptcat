@@ -388,3 +388,45 @@ describe("Popup 滚动区域（避免双滚动条）", () => {
     expect(cls(scrollers[0])).toMatch(/scrollbar-custom/);
   });
 });
+
+describe("Popup 更多菜单", () => {
+  it("打开后不应因焦点移出菜单树而立刻关闭（扩展 popup / Firefox 兼容）", async () => {
+    mockData = makeData();
+    render(<App />);
+
+    const trigger = screen.getByLabelText(t("more_menu"));
+    fireEvent.pointerDown(trigger, { button: 0 });
+
+    // 菜单项经 Portal 挂到 body
+    const item = await screen.findByRole("menuitem", { name: t("script:create_script") });
+    expect(item).toBeInTheDocument();
+
+    // 模拟 Firefox 工具栏气泡中常见的焦点外溢：焦点落到菜单 React 树之外。
+    // Radix DismissableLayer 监听 document 的 focusin；直接 dispatch 原生事件，
+    // 避免 fireEvent.focusIn 在 Document 上因缺少 value setter 抛错。
+    const outside = document.createElement("button");
+    outside.type = "button";
+    document.body.appendChild(outside);
+    try {
+      outside.focus();
+      document.dispatchEvent(new FocusEvent("focusin", { bubbles: true, relatedTarget: null }));
+      // 再以 outside 为 target 派发一次，贴近真实 focusin 的 target 语义
+      outside.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    } finally {
+      outside.remove();
+    }
+
+    // 仍应保持打开（修复前 non-modal + focusOutside 会立刻 dismiss）
+    expect(screen.getByRole("menuitem", { name: t("script:create_script") })).toBeInTheDocument();
+  });
+
+  it("点击菜单项应触发对应操作", async () => {
+    const handleCreateScript = vi.fn();
+    mockData = makeData({ handleCreateScript });
+    render(<App />);
+
+    fireEvent.pointerDown(screen.getByLabelText(t("more_menu")), { button: 0 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("script:create_script") }));
+    expect(handleCreateScript).toHaveBeenCalledTimes(1);
+  });
+});

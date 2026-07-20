@@ -303,7 +303,16 @@ function MoreMenu({
           <MoreVertical className="w-4 h-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
+      <DropdownMenuContent
+        align="end"
+        className="w-48"
+        // modal={false} 避免 popup 面板被 body pointer-events/scroll-lock 干扰；
+        // 但 non-modal 路径不会像 modal 那样拦截 focusOutside，Firefox 工具栏气泡里
+        // 打开菜单时焦点常会瞬时落到层外，DismissableLayer 会立刻 onDismiss。
+        // 对齐 Radix MenuRootContentModal：拦截 focusOutside / 关闭时自动回焦。
+        onFocusOutside={(e) => e.preventDefault()}
+        onCloseAutoFocus={(e) => e.preventDefault()}
+      >
         <DropdownMenuItem onClick={onCreateScript}>
           <Plus className="w-4 h-4" />
           {t("script:create_script")}
